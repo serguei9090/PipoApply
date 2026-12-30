@@ -7,6 +7,7 @@ import {
 	getTreeRoot,
 	getWindow,
 	isElementVisible,
+	observeShadowRoot,
 	querySelectorAllInRoots,
 } from "./domUtils";
 
@@ -236,17 +237,6 @@ export function createMutationWatcher(
 	const observedRoots = new WeakSet<Node>();
 	const watchedCustomElements = new Set<string>();
 
-	const observeShadowRoot = (shadow: ShadowRoot): boolean => {
-		if (observedRoots.has(shadow)) return false;
-		observedRoots.add(shadow);
-		try {
-			observer.observe(shadow, observeOptions);
-		} catch {
-			// Ignore unobservable shadow roots
-		}
-		return true;
-	};
-
 	const watchCustomElementTag = (tagName: string) => {
 		if (!tagName.includes("-")) return;
 		const lowerTag = tagName.toLowerCase();
@@ -303,10 +293,10 @@ export function createMutationWatcher(
 		}
 	};
 
-	const observeShadowRoots = (shadows: readonly ShadowRoot[]): boolean => {
+	const observeAndScanShadowRoots = (shadows: readonly ShadowRoot[]): boolean => {
 		let addedAny = false;
 		for (const shadow of shadows) {
-			if (observeShadowRoot(shadow)) {
+			if (observeShadowRoot(observer, shadow, observedRoots, observeOptions)) {
 				addedAny = true;
 				scanUnupgradedCustomElements(shadow);
 			}
@@ -332,7 +322,7 @@ export function createMutationWatcher(
 				const shadow = getOpenShadowRoot(el);
 				if (shadow) {
 					hasShadowOrCustomSignal = true;
-					if (observeShadowRoot(shadow)) {
+					if (observeShadowRoot(observer, shadow, observedRoots, observeOptions)) {
 						const shadowChildren = shadow.children;
 						for (let i = shadowChildren.length - 1; i >= 0; i -= 1) {
 							const child = shadowChildren[i];
@@ -371,7 +361,7 @@ export function createMutationWatcher(
 			if (disconnected) return;
 			if (options?.isPaused?.()) return;
 			const shadowRoots = collectOpenShadowRoots(queryRoot);
-			const discoveredNewShadow = observeShadowRoots(shadowRoots);
+			const discoveredNewShadow = observeAndScanShadowRoots(shadowRoots);
 			if (discoveredNewShadow) {
 				evaluate(shadowRoots);
 				idleReconcileCount = 0;
@@ -388,7 +378,7 @@ export function createMutationWatcher(
 
 		const shadowRoots = preCollectedShadowRoots ?? collectOpenShadowRoots(queryRoot);
 		const snapshot = computeFormStepSnapshotForRoots(queryRoot, shadowRoots);
-		const attachedNewShadow = observeShadowRoots(shadowRoots);
+		const attachedNewShadow = observeAndScanShadowRoots(shadowRoots);
 		let signatureChanged = false;
 		if (snapshot.signature !== lastSignature) {
 			signatureChanged = true;
@@ -436,7 +426,7 @@ export function createMutationWatcher(
 
 	observedRoots.add(root);
 	observer.observe(root, observeOptions);
-	observeShadowRoots(initial.shadowRoots);
+	observeAndScanShadowRoots(initial.shadowRoots);
 	scanUnupgradedCustomElements(queryRoot);
 	scheduleReconcile();
 

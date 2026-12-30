@@ -2017,4 +2017,182 @@ describe("centralized tab gate state, dynamic iframe injection, and shortcut blo
 		expect(merged?.gateSeverity).toBe("blocking");
 		expect(merged?.gateReasons).toEqual(["recaptcha"]);
 	});
+
+	test("handleScanTab runs allFrames injection at most once per navigation on repeated zero-field scans and resets on navigation or tab removal", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const session = createMockSessionStorage();
+		const allFramesInjectCalls: number[] = [];
+		const scannedFrameIds: number[] = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: session.api },
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			scripting: {
+				executeScript: async (injection: {
+					target: { tabId: number; allFrames?: boolean; frameIds?: number[] };
+					files?: string[];
+					func?: () => boolean;
+				}) => {
+					if (injection.files?.includes("content.js")) {
+						if (injection.target.allFrames) {
+							allFramesInjectCalls.push(injection.target.tabId);
+						}
+						return [];
+					}
+					return [{ frameId: 0 }];
+				},
+			},
+			tabs: {
+				sendMessage: async (
+					_tabId: number,
+					msg: Record<string, unknown>,
+					opts?: { frameId?: number },
+				) => {
+					if (msg.type === "SCAN_FRAME") {
+						if (typeof opts?.frameId === "number") {
+							scannedFrameIds.push(opts.frameId);
+						}
+						return {
+							type: "SCAN_RESULT",
+							summary: makeSummary({
+								frameId: 0,
+								atsPlatform: "custom",
+								company: "Zero Fields Co",
+								role: "Landing Page",
+								fieldCount: 0,
+								requiredCount: 0,
+								fields: [],
+							}),
+						};
+					}
+					return { ok: true };
+				},
+				get: async () => ({
+					id: 185,
+					url: "https://careers.zerofields.example.com/about",
+					title: "About",
+				}),
+			},
+			runtime: {
+				sendMessage: async () => ({ ok: true }),
+			},
+		};
+
+		try {
+			const { handleScanTab, handleTabRemovedEvent, handleTabUpdatedEvent } = await import(
+				"../../src/entrypoints/background"
+			);
+
+			// First zero-field scan performs one allFrames injection and one rescan.
+			await handleScanTab({ type: "SCAN_FRAME", tabId: 185 });
+			expect(allFramesInjectCalls).toEqual([185]);
+			expect(scannedFrameIds).toEqual([0, 0]);
+
+			// Second zero-field scan in the same navigation skips allFrames injection and rescans once.
+			await handleScanTab({ type: "SCAN_FRAME", tabId: 185 });
+			expect(allFramesInjectCalls).toEqual([185]);
+			expect(scannedFrameIds).toEqual([0, 0, 0]);
+
+			// Navigation clears the per-tab guard so the next zero-field scan can inject once again.
+			await handleTabUpdatedEvent(
+				185,
+				{ status: "loading", url: "https://careers.zerofields.example.com/apply" },
+				{ id: 185, url: "https://careers.zerofields.example.com/apply" } as chrome.tabs.Tab,
+			);
+			await handleScanTab({ type: "SCAN_FRAME", tabId: 185 });
+			expect(allFramesInjectCalls).toEqual([185, 185]);
+
+			// Tab removal also clears the per-tab guard.
+			await handleTabRemovedEvent(185);
+			await handleScanTab({ type: "SCAN_FRAME", tabId: 185 });
+			expect(allFramesInjectCalls).toEqual([185, 185, 185]);
+		} finally {
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	});
+
+	test("handleScanTab still allows allFrames injection after a zero-response scan when host permission is later granted", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const session = createMockSessionStorage();
+		let permissionGranted = false;
+		let contentInjected = false;
+		let allFramesAttempts = 0;
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: session.api },
+			action: {
+				setBadgeText: async () => {},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			scripting: {
+				executeScript: async (injection: {
+					target: { tabId: number; allFrames?: boolean; frameIds?: number[] };
+					files?: string[];
+					func?: () => boolean;
+				}) => {
+					if (injection.files?.includes("content.js")) {
+						allFramesAttempts += 1;
+						if (!permissionGranted) {
+							throw new Error("Cannot access contents of the page");
+						}
+						contentInjected = true;
+						return [];
+					}
+					return [{ frameId: 0 }];
+				},
+			},
+			tabs: {
+				sendMessage: async (_tabId: number, msg: Record<string, unknown>) => {
+					if (msg.type === "SCAN_FRAME") {
+						if (!contentInjected) {
+							throw new Error("Receiving end does not exist.");
+						}
+						return {
+							type: "SCAN_RESULT",
+							summary: makeSummary({
+								frameId: 0,
+								atsPlatform: "custom",
+								company: "Custom Corp",
+								role: "Engineer",
+								fieldCount: 2,
+								requiredCount: 1,
+							}),
+						};
+					}
+					return { ok: true };
+				},
+				get: async () => ({
+					id: 186,
+					url: "https://jobs.customcorp.example.com/apply",
+					title: "Apply",
+				}),
+			},
+			runtime: {
+				sendMessage: async () => ({ ok: true }),
+			},
+		};
+
+		try {
+			const { handleScanTab } = await import("../../src/entrypoints/background");
+
+			// Scan 1 before permission: zero frames respond, executeScript throws.
+			const first = await handleScanTab({ type: "SCAN_FRAME", tabId: 186 });
+			expect(first.summary.fieldCount).toBe(0);
+			expect(allFramesAttempts).toBe(1);
+
+			// Scan 2 after permission is granted: still allows allFrames injection and succeeds.
+			permissionGranted = true;
+			const second = await handleScanTab({ type: "SCAN_FRAME", tabId: 186 });
+			expect(allFramesAttempts).toBe(2);
+			expect(second.summary.fieldCount).toBe(2);
+			expect(second.summary.company).toBe("Custom Corp");
+		} finally {
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
+	});
 });

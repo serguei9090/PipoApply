@@ -6,5 +6,4 @@ export {
 export {
 	OLLAMA_CORS_ENV,
 	OllamaCorsHelper,
-	type OllamaCorsHelperProps,
 } from "./OllamaCorsHelper";

@@ -925,4 +925,443 @@ describe("TabQueueView preflight gate, background QUEUE_START gate, and SidePane
 			),
 		).toBeUndefined();
 	});
+
+	it("blocks QUEUE_RESUME in background.ts without opening tabs when preflight fails and resumes when ready", async () => {
+		queueState = QueueStateSchema.parse({
+			status: "paused",
+			items: [
+				{
+					id: "q-1",
+					url: "https://boards.greenhouse.io/acme/jobs/101",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/101",
+					status: "pending",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		// 1. Incomplete profile
+		profileState = CandidateProfileSchema.parse({});
+		const profileBlocked = (await dispatchToBackground({ type: "QUEUE_RESUME" })) as {
+			ok: boolean;
+			blocked?: boolean;
+			blocker?: string;
+			error?: string;
+		};
+		expect(profileBlocked.ok).toBe(false);
+		expect(profileBlocked.blocked).toBe(true);
+		expect(profileBlocked.blocker).toBe("profile_incomplete");
+		expect(profileBlocked.error).toContain("Complete your profile");
+		expect(queueState.status).toBe("paused");
+		expect(createdTabs).toHaveLength(0);
+
+		// 2. Zero active autofill categories
+		profileState = makeReadyProfile();
+		settingsState = makeAllDisabledSettings();
+		const categoryBlocked = (await dispatchToBackground({ type: "QUEUE_RESUME" })) as {
+			ok: boolean;
+			blocked?: boolean;
+			blocker?: string;
+			error?: string;
+		};
+		expect(categoryBlocked.ok).toBe(false);
+		expect(categoryBlocked.blocked).toBe(true);
+		expect(categoryBlocked.blocker).toBe("no_active_categories");
+		expect(categoryBlocked.error).toContain("autofill category");
+		expect(queueState.status).toBe("paused");
+		expect(createdTabs).toHaveLength(0);
+
+		// 3. Ready profile + active categories -> resumes cleanly
+		settingsState = ExtensionSettingsSchema.parse({});
+		const resumed = (await dispatchToBackground({ type: "QUEUE_RESUME" })) as {
+			ok: boolean;
+			state?: QueueState;
+		};
+		expect(resumed.ok).toBe(true);
+		expect(resumed.state?.status).toBe("running");
+	});
+
+	it("disables Resume in TabQueueView when preflight fails and enables it live when fixed", async () => {
+		profileState = makeReadyProfile();
+		settingsState = makeAllDisabledSettings();
+		queueState = QueueStateSchema.parse({
+			status: "paused",
+			items: [
+				{
+					id: "q-1",
+					url: "https://boards.greenhouse.io/acme/jobs/101",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/101",
+					status: "pending",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<TabQueueView />);
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector('[data-testid="queue-preflight-banner"]')).not.toBeNull();
+		const resumeBtn = findButtonByText(container, "Resume");
+		expect(resumeBtn.disabled).toBe(true);
+
+		// Fix categories live via storage.onChanged -> banner disappears and Resume enables
+		settingsState = ExtensionSettingsSchema.parse({});
+		await act(async () => {
+			for (const listener of storageListeners) {
+				listener({ [STORAGE_KEYS.settings]: { newValue: settingsState } }, "local");
+			}
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector('[data-testid="queue-preflight-banner"]')).toBeNull();
+		expect(findButtonByText(container, "Resume").disabled).toBe(false);
+	});
+
+	it("disables Resume in SidePanelApp queue strip and renders a preflight warning link when blocked", async () => {
+		profileState = makeReadyProfile();
+		settingsState = makeAllDisabledSettings();
+		queueState = QueueStateSchema.parse({
+			status: "paused",
+			activeIndex: 0,
+			items: [
+				{
+					id: "q-1",
+					url: activeTabUrl,
+					canonicalUrl: activeTabUrl,
+					tabId: 42,
+					status: "filled",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<SidePanelApp />);
+		});
+		await flushMicrotasks();
+
+		expect(findButtonByText(container, "Resume").disabled).toBe(true);
+		const warning = container.querySelector('[data-testid="sidepanel-queue-preflight-warning"]');
+		expect(warning).not.toBeNull();
+		expect(warning?.textContent).toContain("Autofill blocked");
+
+		// Clicking Open Settings opens dashboard settings
+		await act(async () => {
+			findButtonByText(container, "Open Settings").click();
+		});
+		expect(
+			createdTabs.some((tab) => tab.url === "chrome-extension://test/dashboard.html#settings"),
+		).toBe(true);
+
+		// Switching to incomplete profile updates warning CTA to Complete Profile
+		profileState = CandidateProfileSchema.parse({});
+		settingsState = ExtensionSettingsSchema.parse({});
+		await act(async () => {
+			for (const listener of storageListeners) {
+				listener(
+					{
+						[STORAGE_KEYS.profile]: { newValue: profileState },
+						[STORAGE_KEYS.settings]: { newValue: settingsState },
+					},
+					"local",
+				);
+			}
+		});
+		await flushMicrotasks();
+
+		expect(findButtonByText(container, "Resume").disabled).toBe(true);
+		const profileWarning = container.querySelector(
+			'[data-testid="sidepanel-queue-preflight-warning"]',
+		);
+		expect(profileWarning?.textContent).toContain("Profile incomplete");
+		await act(async () => {
+			findButtonByText(container, "Complete Profile").click();
+		});
+		expect(
+			createdTabs.some((tab) => tab.url === "chrome-extension://test/dashboard.html#profile"),
+		).toBe(true);
+
+		// Fixing profile clears warning and re-enables Resume
+		profileState = makeReadyProfile();
+		await act(async () => {
+			for (const listener of storageListeners) {
+				listener({ [STORAGE_KEYS.profile]: { newValue: profileState } }, "local");
+			}
+		});
+		await flushMicrotasks();
+
+		expect(container.querySelector('[data-testid="sidepanel-queue-preflight-warning"]')).toBeNull();
+		expect(findButtonByText(container, "Resume").disabled).toBe(false);
+	});
+
+	it("syncs Application History on QUEUE_MARK_SUBMITTED, avoids duplicates, and preserves post-submission statuses", async () => {
+		queueState = QueueStateSchema.parse({
+			status: "paused",
+			items: [
+				{
+					id: "q-new",
+					url: "https://boards.greenhouse.io/vercel/jobs/111",
+					canonicalUrl: "https://boards.greenhouse.io/vercel/jobs/111",
+					company: "Vercel",
+					role: "Staff UI Engineer",
+					atsPlatform: "greenhouse",
+					tabId: 101,
+					status: "filled",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "q-existing",
+					url: "https://boards.greenhouse.io/stripe/jobs/222",
+					canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/222",
+					company: "Stripe",
+					role: "Senior Frontend Engineer",
+					atsPlatform: "greenhouse",
+					tabId: 102,
+					status: "needs_user_check",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "q-interview",
+					url: "https://boards.greenhouse.io/linear/jobs/333",
+					canonicalUrl: "https://boards.greenhouse.io/linear/jobs/333",
+					company: "Linear",
+					role: "Product Engineer",
+					atsPlatform: "greenhouse",
+					tabId: 103,
+					status: "filled",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+		historyState = HistoryStoreSchema.parse({
+			entries: [
+				{
+					id: "hist-stripe",
+					canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/222",
+					rawUrl: "https://boards.greenhouse.io/stripe/jobs/222",
+					jobKey: "greenhouse:222",
+					roleFingerprint: "stripe::senior frontend engineer",
+					company: "Stripe",
+					role: "Senior Frontend Engineer",
+					atsPlatform: "greenhouse",
+					resumeVariantId: "var-primary",
+					status: "filled",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "hist-linear",
+					canonicalUrl: "https://boards.greenhouse.io/linear/jobs/333",
+					rawUrl: "https://boards.greenhouse.io/linear/jobs/333",
+					jobKey: "greenhouse:333",
+					roleFingerprint: "linear::product engineer",
+					company: "Linear",
+					role: "Product Engineer",
+					atsPlatform: "greenhouse",
+					resumeVariantId: "var-primary",
+					status: "interview",
+					createdAt: "2026-01-01T00:00:00.000Z",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		// 1. Unlogged item -> creates a new submitted history entry
+		const resNew = (await dispatchToBackground({
+			type: "QUEUE_MARK_SUBMITTED",
+			itemId: "q-new",
+		})) as { ok: boolean; state?: QueueState };
+		expect(resNew.ok).toBe(true);
+		expect(resNew.state?.items[0]?.status).toBe("submitted");
+		expect(historyState.entries).toHaveLength(3);
+		const vercelEntry = historyState.entries.find((e) => e.company === "Vercel");
+		expect(vercelEntry?.status).toBe("submitted");
+		expect(vercelEntry?.resumeVariantId).toBe("var-primary");
+
+		// 2. Existing filled entry -> updates in place without duplicating
+		const resExisting = (await dispatchToBackground({
+			type: "QUEUE_MARK_SUBMITTED",
+			itemId: "q-existing",
+		})) as { ok: boolean; state?: QueueState };
+		expect(resExisting.ok).toBe(true);
+		expect(resExisting.state?.items[1]?.status).toBe("submitted");
+		expect(historyState.entries).toHaveLength(3);
+		expect(historyState.entries.find((e) => e.id === "hist-stripe")?.status).toBe("submitted");
+
+		// 3. Existing post-submission entry (interview) -> NOT downgraded to submitted
+		const resInterview = (await dispatchToBackground({
+			type: "QUEUE_MARK_SUBMITTED",
+			itemId: "q-interview",
+		})) as { ok: boolean; state?: QueueState };
+		expect(resInterview.ok).toBe(true);
+		expect(resInterview.state?.items[2]?.status).toBe("submitted");
+		expect(historyState.entries).toHaveLength(3);
+		expect(historyState.entries.find((e) => e.id === "hist-linear")?.status).toBe("interview");
+
+		// 4. Calling QUEUE_MARK_SUBMITTED again after side panel already submitted produces zero duplicates
+		const resRepeat = (await dispatchToBackground({
+			type: "QUEUE_MARK_SUBMITTED",
+			itemId: "q-new",
+		})) as { ok: boolean };
+		expect(resRepeat.ok).toBe(true);
+		expect(historyState.entries).toHaveLength(3);
+	});
+
+	it("returns explicit QUEUE_RETRY_ITEM outcomes across completed, running, paused, and blocked states and tailors TabQueueView toasts", async () => {
+		// 1. Completed queue + valid preflight -> starts queue immediately, outcome "started", shows Retrying toast
+		queueState = QueueStateSchema.parse({
+			status: "completed",
+			items: [
+				{
+					id: "q-failed",
+					url: "https://boards.greenhouse.io/figma/jobs/501",
+					canonicalUrl: "https://boards.greenhouse.io/figma/jobs/501",
+					company: "Figma",
+					role: "Design Systems Engineer",
+					status: "failed",
+					reason: "Could not start autofill on this tab.",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+
+		root = createRootFn(container);
+		await act(async () => {
+			root?.render(<TabQueueView />);
+		});
+		await flushMicrotasks();
+
+		await act(async () => {
+			findButtonByText(container, "Retry").click();
+		});
+		await flushMicrotasks();
+
+		expect(queueState.status).toBe("running");
+		expect(createdTabs).toHaveLength(1);
+		expect(container.textContent).toContain("Retrying Figma — Design Systems Engineer.");
+
+		// 2. Running queue -> outcome "queued_running"
+		queueState = QueueStateSchema.parse({
+			status: "running",
+			items: [
+				{
+					id: "q-active",
+					url: "https://boards.greenhouse.io/stripe/jobs/1",
+					canonicalUrl: "https://boards.greenhouse.io/stripe/jobs/1",
+					tabId: 300,
+					status: "opening",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+				{
+					id: "q-failed-2",
+					url: "https://boards.greenhouse.io/figma/jobs/2",
+					canonicalUrl: "https://boards.greenhouse.io/figma/jobs/2",
+					status: "failed",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+		const runningRetry = (await dispatchToBackground({
+			type: "QUEUE_RETRY_ITEM",
+			itemId: "q-failed-2",
+		})) as { ok: boolean; outcome?: string; state?: QueueState };
+		expect(runningRetry.ok).toBe(true);
+		expect(runningRetry.outcome).toBe("queued_running");
+		expect(runningRetry.state?.items[1]?.status).toBe("pending");
+
+		// 3. Paused queue + valid preflight -> outcome "requeued_paused", shows re-queued toast with inline Resume
+		createdTabs = [];
+		queueState = QueueStateSchema.parse({
+			status: "paused",
+			items: [
+				{
+					id: "q-paused-fail",
+					url: "https://boards.greenhouse.io/figma/jobs/502",
+					canonicalUrl: "https://boards.greenhouse.io/figma/jobs/502",
+					company: "Figma",
+					role: "Design Systems Engineer",
+					status: "failed",
+					reason: "Could not start autofill on this tab.",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+		await act(async () => {
+			for (const listener of storageListeners) {
+				listener({ [STORAGE_KEYS.queueState]: { newValue: queueState } }, "local");
+			}
+		});
+		await flushMicrotasks();
+
+		await act(async () => {
+			findButtonByText(container, "Retry").click();
+		});
+		await flushMicrotasks();
+
+		expect(queueState.status).toBe("paused");
+		expect(queueState.items[0]?.status).toBe("pending");
+		expect(createdTabs).toHaveLength(0);
+		const toastEl = container.querySelector('[role="status"]');
+		expect(toastEl?.textContent).toContain(
+			"Re-queued Figma — Design Systems Engineer. Queue is paused.",
+		);
+		const inlineResumeBtn = Array.from(toastEl?.querySelectorAll("button") ?? []).find(
+			(b) => b.textContent?.trim() === "Resume",
+		) as HTMLButtonElement | undefined;
+		expect(inlineResumeBtn).toBeDefined();
+
+		// Clicking inline Resume resumes the queue
+		await act(async () => {
+			inlineResumeBtn?.click();
+		});
+		await flushMicrotasks();
+		expect(queueState.status).toBe("running");
+
+		// 4. Completed queue + failed preflight -> outcome "requeued_blocked", resets to pending/idle, no tabs opened, warning toast
+		createdTabs = [];
+		settingsState = makeAllDisabledSettings();
+		queueState = QueueStateSchema.parse({
+			status: "completed",
+			items: [
+				{
+					id: "q-blocked-fail",
+					url: "https://boards.greenhouse.io/figma/jobs/503",
+					canonicalUrl: "https://boards.greenhouse.io/figma/jobs/503",
+					company: "Figma",
+					role: "Design Systems Engineer",
+					status: "failed",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+		await act(async () => {
+			for (const listener of storageListeners) {
+				listener(
+					{
+						[STORAGE_KEYS.settings]: { newValue: settingsState },
+						[STORAGE_KEYS.queueState]: { newValue: queueState },
+					},
+					"local",
+				);
+			}
+		});
+		await flushMicrotasks();
+
+		await act(async () => {
+			findButtonByText(container, "Retry").click();
+		});
+		await flushMicrotasks();
+
+		expect(queueState.status).toBe("idle");
+		expect(queueState.items[0]?.status).toBe("pending");
+		expect(createdTabs).toHaveLength(0);
+		const warningToast = container.querySelector('[role="status"]');
+		expect(warningToast?.textContent).toContain("Re-queued Figma — Design Systems Engineer.");
+		expect(warningToast?.textContent).toContain("autofill category");
+		expect(warningToast?.textContent).not.toMatch(/QUEUE_RETRY_ITEM|needs_user_check/);
+	});
 });

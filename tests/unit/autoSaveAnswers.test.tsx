@@ -627,7 +627,7 @@ describe("background batch save, undo, and usageCount increment", () => {
 
 			// Latest undoItems are persisted in chrome.storage.session for post-navigation recovery
 			const sessionUndo = (await mem.area.get(LAST_AUTO_SAVE_UNDO_KEY))[LAST_AUTO_SAVE_UNDO_KEY] as
-				| { undoItems: unknown[]; savedCount: number }
+				| { undoItems: unknown[]; savedCount: number; tabId?: number }
 				| undefined;
 			expect(sessionUndo?.savedCount).toBe(2);
 			expect(sessionUndo?.undoItems).toHaveLength(2);
@@ -648,32 +648,57 @@ describe("background batch save, undo, and usageCount increment", () => {
 				(await mem.area.get(LAST_AUTO_SAVE_UNDO_KEY))[LAST_AUTO_SAVE_UNDO_KEY],
 			).toBeUndefined();
 
+			// Triggering Undo a second time fails closed without touching localStore
+			setDictCalls = 0;
+			const secondUndoRes = await handleUndoDictionaryBatch(undoMsg);
+			expect(secondUndoRes).toEqual({ ok: false, revertedCount: 0 });
+			expect(setDictCalls).toBe(0);
+
 			const afterUndo = await localStore.getDictionary();
 			expect(afterUndo.entries).toHaveLength(1);
 			expect(afterUndo.entries[0]?.id).toBe("existing-1");
 			expect(afterUndo.entries[0]?.answerValue).toBe("2 weeks");
 			expect(afterUndo.entries[0]?.usageCount).toBe(4);
 
-			// Explicit overwriteExisting: true updates existing entry, preserves usageCount, and reverts on Undo
+			// Explicit overwriteExisting: true updates existing entry, records sender tabId, preserves usageCount, and reverts on Undo
+			const tabSender = {
+				tab: { id: 77, url: "https://boards.greenhouse.io/acmecorp/jobs/1" } as chrome.tabs.Tab,
+				url: "https://boards.greenhouse.io/acmecorp/jobs/1",
+				frameId: 0,
+			} as chrome.runtime.MessageSender;
 			setDictCalls = 0;
-			const overwriteRes = await handleSaveDictionaryBatch({
-				...batchMsg,
-				overwriteExisting: true,
-			});
+			const overwriteRes = await handleSaveDictionaryBatch(
+				{
+					...batchMsg,
+					overwriteExisting: true,
+				},
+				tabSender,
+			);
 			expect(overwriteRes.createdCount).toBe(2);
 			expect(overwriteRes.updatedCount).toBe(1);
 			expect(overwriteRes.savedCount).toBe(3);
 			expect(setDictCalls).toBe(1);
+			expect(
+				(
+					(await mem.area.get(LAST_AUTO_SAVE_UNDO_KEY))[LAST_AUTO_SAVE_UNDO_KEY] as
+						| { tabId?: number }
+						| undefined
+				)?.tabId,
+			).toBe(77);
 
 			const afterOverwrite = await localStore.getDictionary();
 			const updated = afterOverwrite.entries.find((e) => e.id === "existing-1");
 			expect(updated?.answerValue).toBe("3 weeks");
 			expect(updated?.usageCount).toBe(4);
 
-			const revertOverwriteRes = await handleUndoDictionaryBatch({
-				type: "UNDO_DICTIONARY_BATCH",
-				undoItems: overwriteRes.undoItems,
-			});
+			const revertOverwriteRes = await handleUndoDictionaryBatch(
+				{
+					type: "UNDO_DICTIONARY_BATCH",
+					undoItems: overwriteRes.undoItems,
+				},
+				tabSender,
+			);
+			expect(revertOverwriteRes.ok).toBe(true);
 			expect(revertOverwriteRes.revertedCount).toBe(3);
 			const afterRevertOverwrite = await localStore.getDictionary();
 			expect(afterRevertOverwrite.entries).toHaveLength(1);

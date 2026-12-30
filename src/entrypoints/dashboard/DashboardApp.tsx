@@ -489,6 +489,7 @@ export function DashboardApp() {
 
 	const profileFormRef = useRef<ProfileFormHandle>(null);
 	const historyViewRef = useRef<HistoryViewHandle>(null);
+	const mainRef = useRef<HTMLElement>(null);
 	const pendingFocusAfterNavRef = useRef<ProfileFocusSectionId | null>(null);
 	const settingsReloadSeqRef = useRef(0);
 	const activeSectionRef = useRef<NavSection>(activeSection);
@@ -607,8 +608,20 @@ export function DashboardApp() {
 	}, [activeSection, pendingProfileSectionId, profile, dictionary, history, settings]);
 
 	useEffect(() => {
+		if (typeof document === "undefined") return;
+		if (loadError) {
+			document.title = "Workspace Load Error - PipoApply Dashboard";
+			return;
+		}
+		const sectionLabel = NAV_ITEMS.find((item) => item.id === activeSection)?.label ?? "Profile";
+		document.title = `${sectionLabel} - PipoApply Dashboard`;
+	}, [activeSection, loadError]);
+
+	useEffect(() => {
 		if (typeof window === "undefined") return;
 		const onHashChange = () => {
+			const rawHash = window.location.hash.replace(/^#/, "").trim();
+			if (rawHash === "main-content") return;
 			const { section: target, focusSectionId } = getInitialRouteFromHash();
 			const current = activeSectionRef.current;
 			if (target === current) {
@@ -732,9 +745,9 @@ export function DashboardApp() {
 								aria-hidden="true"
 							/>
 							<div className="space-y-1">
-								<h2 className="text-base font-semibold text-ink">
+								<h1 className="text-base font-semibold text-ink">
 									Couldn&apos;t load local workspace
-								</h2>
+								</h1>
 								<p className="text-sm text-ink-secondary">
 									Your local extension data could not be read from browser storage. Retry to reload
 									your workspace.
@@ -865,6 +878,17 @@ export function DashboardApp() {
 
 	return (
 		<div className="flex min-h-screen flex-col bg-canvas text-ink md:flex-row">
+			{/* biome-ignore lint/a11y/useValidAnchor: in-page skip link targets #main-content while preventing hash-router overwrites */}
+			<a
+				href="#main-content"
+				onClick={(event) => {
+					event.preventDefault();
+					mainRef.current?.focus();
+				}}
+				className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-[var(--radius-md)] focus:bg-surface focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-ink focus:shadow-[var(--shadow-md)] focus:outline-2 focus:outline-offset-2 focus:outline-[var(--color-focus-ring)]"
+			>
+				Skip to main content
+			</a>
 			<aside className="flex w-full shrink-0 flex-col border-b border-border bg-surface p-3 md:sticky md:top-0 md:h-screen md:w-[220px] md:border-r md:border-b-0">
 				<div className="mb-2 px-2 pt-1 md:mb-4">
 					<div className="text-base font-bold tracking-tight text-brand">PipoApply</div>
@@ -930,7 +954,12 @@ export function DashboardApp() {
 				</div>
 			</aside>
 
-			<main className="min-w-0 flex-1 px-4 py-4 md:px-6 md:py-6">
+			<main
+				ref={mainRef}
+				id="main-content"
+				tabIndex={-1}
+				className="min-w-0 flex-1 px-4 py-4 focus:outline-none md:px-6 md:py-6"
+			>
 				<div
 					className={`mx-auto ${
 						activeSection === "discovery"

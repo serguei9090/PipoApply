@@ -67,6 +67,7 @@ import {
 	type HandleScanResultContext,
 	QUEUE_ALARM_NAME,
 	QUEUE_TIMEOUT_ALARM_NAME,
+	type QueuePreflightBlockerKind,
 	createBackgroundQueueOrchestrator,
 	createTabQueueEngine,
 	evaluateQueueStartPreflight,
@@ -79,6 +80,7 @@ import {
 	type ExtensionSettings,
 	type FrameScanSummary,
 	type GateSeverity,
+	type QueueState,
 } from "../core/schema";
 import { STORAGE_KEYS, blobVault, localStore } from "../core/storage";
 import { rescoreCachedJobs, runAggregatorRefresh } from "../features/aggregator/utils/jobPipeline";
@@ -109,10 +111,12 @@ export interface LastAutoSaveUndoRecord {
 	undoItems: DictionaryBatchUndoItem[];
 	savedCount: number;
 	savedAt: number;
+	tabId?: number;
 }
 const SIDEPANEL_PORT_NAME = "pipoapply-sidepanel";
 const openSidePanelPorts = new Map<chrome.runtime.Port, number | null>();
 const lastKnownTabUrls = new Map<number, string>();
+const allFramesInjectedTabs = new Set<number>();
 let lastKnownTabUrlsStorageRef: unknown = null;
 const badgeCoordinator = createBadgeCoordinator();
 const tabQueueEngine = createTabQueueEngine({
@@ -798,6 +802,7 @@ function syncLastKnownTabUrlsCacheRef(): void {
 	const currentRef = typeof chrome !== "undefined" ? (chrome.storage?.session ?? null) : null;
 	if (currentRef !== lastKnownTabUrlsStorageRef) {
 		lastKnownTabUrls.clear();
+		allFramesInjectedTabs.clear();
 		lastKnownTabUrlsStorageRef = currentRef;
 	}
 }
@@ -912,6 +917,7 @@ async function readTabLifecycleSessionSnapshot(): Promise<TabLifecycleSessionSna
 }
 
 interface TabNavigationSessionMutationParams {
+	tabId: number;
 	tabKey: string;
 	hasSessionStorage: boolean;
 	snapshot: TabLifecycleSessionSnapshot;
@@ -928,6 +934,7 @@ interface TabNavigationCleanupResult {
 }
 
 async function persistTabNavigationSessionCleanup({
+	tabId,
 	tabKey,
 	hasSessionStorage,
 	snapshot,
@@ -935,6 +942,7 @@ async function persistTabNavigationSessionCleanup({
 	prevBaseUrl,
 	nextBaseUrl,
 }: TabNavigationSessionMutationParams): Promise<TabNavigationCleanupResult> {
+	allFramesInjectedTabs.delete(tabId);
 	const registeredFrameIds = extractRegisteredFrameIdsFromMap(snapshot.registryMap, tabKey);
 	const electedFrameId = snapshot.electedMap[tabKey]?.frameId ?? 0;
 
@@ -1029,6 +1037,7 @@ export async function handleTabUpdatedEvent(
 			}
 
 			return persistTabNavigationSessionCleanup({
+				tabId,
 				tabKey,
 				hasSessionStorage,
 				snapshot,
@@ -1064,6 +1073,7 @@ export async function handleTabUpdatedEvent(
 			const isHashOnlyChange = prevBaseUrl !== undefined && prevBaseUrl === nextBaseUrl;
 			if (!isHashOnlyChange) {
 				return persistTabNavigationSessionCleanup({
+					tabId,
 					tabKey,
 					hasSessionStorage,
 					snapshot,
@@ -1107,6 +1117,7 @@ export async function handleTabRemovedEvent(tabId: number): Promise<void> {
 	await withTabSessionLock(tabId, async () => {
 		syncLastKnownTabUrlsCacheRef();
 		lastKnownTabUrls.delete(tabId);
+		allFramesInjectedTabs.delete(tabId);
 		if (typeof chrome === "undefined" || !chrome.storage?.session) {
 			return;
 		}
@@ -1281,6 +1292,7 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 		};
 	}
 
+	syncLastKnownTabUrlsCacheRef();
 	let frameIds = await discoverFrameIds(tabId);
 	const initialScanEntries = await Promise.all(
 		frameIds.map(async (frameId) => ({
@@ -1295,12 +1307,17 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 		.filter((entry) => entry.result === null)
 		.map((entry) => entry.frameId);
 
-	// If no frame responded or every responding frame reported zero fields
+	// If no frame responded, or on the first zero-field scan for this navigation
 	// (e.g. newly permitted custom domain or dynamically mounted child ATS iframe),
 	// inject content.js across all frames and re-scan once.
+	const hadInitialResponses = scanResults.length > 0;
 	const needsAllFramesInjection =
-		scanResults.length === 0 || scanResults.every((r) => r.summary.fieldCount === 0);
+		!hadInitialResponses ||
+		(!allFramesInjectedTabs.has(tabId) && scanResults.every((r) => r.summary.fieldCount === 0));
 	if (needsAllFramesInjection) {
+		if (hadInitialResponses) {
+			allFramesInjectedTabs.add(tabId);
+		}
 		try {
 			await chrome.scripting.executeScript({
 				target: { tabId, allFrames: true },
@@ -1311,6 +1328,7 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 				await Promise.all(frameIds.map((frameId) => scanSingleFrame(tabId, frameId)))
 			).filter((s): s is SingleFrameScanResult => s !== null);
 			if (retryResults.length > 0) {
+				allFramesInjectedTabs.add(tabId);
 				scanResults = retryResults;
 			}
 		} catch {
@@ -1580,6 +1598,7 @@ export interface SaveDictionaryBatchResult {
 
 export async function handleSaveDictionaryBatch(
 	message: SaveDictionaryBatchMessage,
+	sender?: chrome.runtime.MessageSender,
 ): Promise<SaveDictionaryBatchResult> {
 	if (message.items.length === 0) {
 		return { ok: true, createdCount: 0, updatedCount: 0, savedCount: 0, undoItems: [] };
@@ -1602,6 +1621,7 @@ export async function handleSaveDictionaryBatch(
 				undoItems: result.undoItems,
 				savedCount: result.savedCount,
 				savedAt: Date.now(),
+				...(typeof sender?.tab?.id === "number" ? { tabId: sender.tab.id } : {}),
 			};
 			await chrome.storage.session.set({ [LAST_AUTO_SAVE_UNDO_KEY]: undoRecord });
 		}
@@ -1617,17 +1637,38 @@ export async function handleSaveDictionaryBatch(
 }
 
 export async function handleUndoDictionaryBatch(
-	message: UndoDictionaryBatchMessage,
+	_message: UndoDictionaryBatchMessage,
+	sender?: chrome.runtime.MessageSender,
 ): Promise<{ ok: boolean; revertedCount: number }> {
-	if (message.undoItems.length === 0) {
-		return { ok: true, revertedCount: 0 };
+	if (typeof chrome === "undefined" || !chrome.storage?.session?.get) {
+		return { ok: false, revertedCount: 0 };
+	}
+
+	const sessionResult = await chrome.storage.session.get(LAST_AUTO_SAVE_UNDO_KEY);
+	const undoRecord = sessionResult?.[LAST_AUTO_SAVE_UNDO_KEY] as
+		| Partial<LastAutoSaveUndoRecord>
+		| undefined;
+	const recordedUndoItems = Array.isArray(undoRecord?.undoItems) ? undoRecord.undoItems : [];
+	if (recordedUndoItems.length === 0) {
+		return { ok: false, revertedCount: 0 };
+	}
+
+	if (isContentScriptSender(sender)) {
+		const senderTabId = sender?.tab?.id;
+		if (
+			typeof senderTabId !== "number" ||
+			typeof undoRecord?.tabId !== "number" ||
+			undoRecord.tabId !== senderTabId
+		) {
+			return { ok: false, revertedCount: 0 };
+		}
 	}
 
 	const store = await localStore.getDictionary();
 	const createdIdsToRemove = new Set<string>();
 	const restoredById = new Map<string, DictionaryEntry>();
 
-	for (const undo of message.undoItems) {
+	for (const undo of recordedUndoItems) {
 		if (undo.action === "created") {
 			createdIdsToRemove.add(undo.entryId);
 		} else if (undo.action === "updated" && undo.previousEntry) {
@@ -1656,9 +1697,10 @@ export async function handleUndoDictionaryBatch(
 			...store,
 			entries: nextEntries,
 		});
-		if (typeof chrome !== "undefined" && chrome.storage?.session?.remove) {
-			await chrome.storage.session.remove(LAST_AUTO_SAVE_UNDO_KEY);
-		}
+	}
+
+	if (chrome.storage.session.remove) {
+		await chrome.storage.session.remove(LAST_AUTO_SAVE_UNDO_KEY);
 	}
 
 	return { ok: true, revertedCount };
@@ -1808,6 +1850,7 @@ export async function handleLogApplication(
 					(POST_SUBMIT_STATUSES.has(existing.status) &&
 						(incomingStatus === "saved" ||
 							incomingStatus === "filled" ||
+							incomingStatus === "submitted" ||
 							incomingStatus === "archived")) ||
 					(PROTECTED_FROM_BOOKMARK_DOWNGRADE.has(existing.status) &&
 						(incomingStatus === "saved" || incomingStatus === "archived")) ||
@@ -2611,6 +2654,33 @@ export const EXTENSION_ONLY_MESSAGE_TYPES: ReadonlySet<PipoMessage["type"]> = ne
 	"SAVE_DICTIONARY_ENTRY",
 ]);
 
+async function checkQueuePreflightGate(): Promise<
+	| { ok: true }
+	| {
+			ok: false;
+			blocked: true;
+			blocker: QueuePreflightBlockerKind | null;
+			error: string;
+			state: QueueState;
+	  }
+> {
+	const [profile, settings] = await Promise.all([
+		localStore.getProfile(),
+		localStore.getSettings(),
+	]);
+	const preflight = evaluateQueueStartPreflight({ profile, settings });
+	if (!preflight.canStart) {
+		return {
+			ok: false,
+			blocked: true,
+			blocker: preflight.blocker,
+			error: preflight.message ?? PROFILE_INCOMPLETE_NOTICE,
+			state: await queueOrchestrator.getState(),
+		};
+	}
+	return { ok: true };
+}
+
 export function handleBackgroundMessage(
 	rawMessage: unknown,
 	sender: chrome.runtime.MessageSender,
@@ -2688,11 +2758,11 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "SAVE_DICTIONARY_BATCH": {
-					sendResponse(await handleSaveDictionaryBatch(message));
+					sendResponse(await handleSaveDictionaryBatch(message, sender));
 					break;
 				}
 				case "UNDO_DICTIONARY_BATCH": {
-					sendResponse(await handleUndoDictionaryBatch(message));
+					sendResponse(await handleUndoDictionaryBatch(message, sender));
 					break;
 				}
 				case "LOG_APPLICATION": {
@@ -2736,19 +2806,9 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "QUEUE_START": {
-					const [profile, settings] = await Promise.all([
-						localStore.getProfile(),
-						localStore.getSettings(),
-					]);
-					const preflight = evaluateQueueStartPreflight({ profile, settings });
-					if (!preflight.canStart) {
-						sendResponse({
-							ok: false,
-							blocked: true,
-							blocker: preflight.blocker,
-							error: preflight.message ?? PROFILE_INCOMPLETE_NOTICE,
-							state: await queueOrchestrator.getState(),
-						});
+					const preflightGate = await checkQueuePreflightGate();
+					if (!preflightGate.ok) {
+						sendResponse(preflightGate);
 						break;
 					}
 					sendResponse({ ok: true, state: await queueOrchestrator.startQueue() });
@@ -2759,6 +2819,11 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "QUEUE_RESUME": {
+					const preflightGate = await checkQueuePreflightGate();
+					if (!preflightGate.ok) {
+						sendResponse(preflightGate);
+						break;
+					}
 					sendResponse({ ok: true, state: await queueOrchestrator.resumeQueue() });
 					break;
 				}
@@ -2771,7 +2836,26 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "QUEUE_RETRY_ITEM": {
-					sendResponse({ ok: true, state: await queueOrchestrator.retryItem(message.itemId) });
+					const [profile, settings] = await Promise.all([
+						localStore.getProfile(),
+						localStore.getSettings(),
+					]);
+					const preflight = evaluateQueueStartPreflight({ profile, settings });
+					const retryResult = await queueOrchestrator.retryItem(message.itemId, {
+						canStart: preflight.canStart,
+					});
+					sendResponse({
+						ok: true,
+						state: retryResult.state,
+						outcome: retryResult.outcome,
+						...(retryResult.outcome === "requeued_blocked"
+							? {
+									blocked: true,
+									blocker: preflight.blocker,
+									error: preflight.message ?? PROFILE_INCOMPLETE_NOTICE,
+								}
+							: {}),
+					});
 					break;
 				}
 				case "QUEUE_SKIP_ITEM": {
@@ -2779,6 +2863,22 @@ export function handleBackgroundMessage(
 					break;
 				}
 				case "QUEUE_MARK_SUBMITTED": {
+					const currentQueueState = await queueOrchestrator.getState();
+					const targetItem = currentQueueState.items.find((item) => item.id === message.itemId);
+					if (targetItem) {
+						const profile = await localStore.getProfile();
+						await handleLogApplication({
+							type: "LOG_APPLICATION",
+							...(typeof targetItem.tabId === "number" ? { tabId: targetItem.tabId } : {}),
+							url: targetItem.url,
+							company: targetItem.company ?? "",
+							role: targetItem.role ?? "",
+							atsPlatform: targetItem.atsPlatform ?? "custom",
+							jobKey: "",
+							resumeVariantId: profile.activeVariantId ?? null,
+							status: "submitted",
+						});
+					}
 					sendResponse({
 						ok: true,
 						state: await queueOrchestrator.markItemSubmitted(message.itemId),

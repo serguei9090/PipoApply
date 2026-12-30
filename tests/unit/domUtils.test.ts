@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { Window as HappyWindow } from "happy-dom";
-import { buildUniqueSelector } from "../../src/core/engine/domDistiller";
 import {
 	MAX_SHADOW_DOM_DEPTH,
 	SHADOW_SELECTOR_DELIMITER,
@@ -8,6 +7,7 @@ import {
 	YESNO_GROUP_SELECTOR,
 	buildDeepSelector,
 	closestAcrossShadows,
+	collectAncestorShadowRoots,
 	collectOpenShadowRoots,
 	createDeepDomScanContext,
 	createElementVisibilityCache,
@@ -17,6 +17,8 @@ import {
 	findLabelForInRoot,
 	getWindow,
 	isElementVisible,
+	observeShadowRoot,
+	observeShadowRoots,
 	queryDeepSelector,
 	queryDeepSelectorAll,
 	queryNamedRadios,
@@ -677,7 +679,7 @@ describe("domUtils deep-DOM shadow helpers", () => {
 		}
 	});
 
-	test("buildUniqueSelector catches malformed attribute selector errors and falls back to nth-of-type", () => {
+	test("buildDeepSelector catches malformed attribute selector errors and falls back to nth-of-type", () => {
 		const { document } = createDoc(`
 			<html><body>
 				<form>
@@ -693,7 +695,7 @@ describe("domUtils deep-DOM shadow helpers", () => {
 		target.setAttribute("name", "bad\\\nvalue");
 		target.setAttribute("data-testid", "broken\\\nvalue");
 
-		const selectorFromMalformedAttrs = buildUniqueSelector(target, document);
+		const selectorFromMalformedAttrs = buildDeepSelector(target, document);
 		expect(selectorFromMalformedAttrs.length).toBeGreaterThan(0);
 		expect(document.querySelector(selectorFromMalformedAttrs)).toBe(target);
 
@@ -704,13 +706,13 @@ describe("domUtils deep-DOM shadow helpers", () => {
 			throw new SyntaxError("invalid selector");
 		};
 		try {
-			const fallbackWithTestId = buildUniqueSelector(target, document);
+			const fallbackWithTestId = buildDeepSelector(target, document);
 			expect(fallbackWithTestId).toBe("body > form > input:nth-of-type(2)");
 			expect(origQsa(fallbackWithTestId)[0]).toBe(target);
 
 			target.removeAttribute("data-testid");
 			target.setAttribute("data-qa", "throws-qa");
-			const fallbackWithQa = buildUniqueSelector(target, document);
+			const fallbackWithQa = buildDeepSelector(target, document);
 			expect(fallbackWithQa).toBe("body > form > input:nth-of-type(2)");
 			expect(origQsa(fallbackWithQa)[0]).toBe(target);
 		} finally {
@@ -718,7 +720,7 @@ describe("domUtils deep-DOM shadow helpers", () => {
 		}
 	});
 
-	test("buildUniqueSelector disambiguates top-level sibling elements under document and shadow roots", () => {
+	test("buildDeepSelector disambiguates top-level sibling elements under document and shadow roots", () => {
 		const { document } = createDoc(`<html><body><div id="host"></div></body></html>`);
 
 		// ShadowRoot top-level siblings (parentElement === null, parentNode === shadowRoot)
@@ -729,9 +731,9 @@ describe("domUtils deep-DOM shadow helpers", () => {
 		const firstShadowInput = shadowInputs[0] as HTMLInputElement;
 		const secondShadowInput = shadowInputs[1] as HTMLInputElement;
 
-		expect(buildUniqueSelector(firstShadowInput, document)).toBe("#host >>> input:nth-of-type(1)");
-		expect(buildUniqueSelector(secondShadowInput, document)).toBe("#host >>> input:nth-of-type(2)");
-		expect(queryDeepSelector(document, buildUniqueSelector(secondShadowInput, document))).toBe(
+		expect(buildDeepSelector(firstShadowInput, document)).toBe("#host >>> input:nth-of-type(1)");
+		expect(buildDeepSelector(secondShadowInput, document)).toBe("#host >>> input:nth-of-type(2)");
+		expect(queryDeepSelector(document, buildDeepSelector(secondShadowInput, document))).toBe(
 			secondShadowInput,
 		);
 
@@ -749,8 +751,8 @@ describe("domUtils deep-DOM shadow helpers", () => {
 		Object.defineProperty(firstTop, "getRootNode", { value: () => mockDoc, configurable: true });
 		Object.defineProperty(secondTop, "getRootNode", { value: () => mockDoc, configurable: true });
 
-		expect(buildUniqueSelector(firstTop, mockDoc)).toBe("input:nth-of-type(1)");
-		expect(buildUniqueSelector(secondTop, mockDoc)).toBe("input:nth-of-type(2)");
+		expect(buildDeepSelector(firstTop, mockDoc)).toBe("input:nth-of-type(1)");
+		expect(buildDeepSelector(secondTop, mockDoc)).toBe("input:nth-of-type(2)");
 	});
 
 	test("buildDeepSelector uses SelectorUniquenessIndex for O(1) light-DOM and shadow host lookups without querying document", () => {
@@ -784,11 +786,11 @@ describe("domUtils deep-DOM shadow helpers", () => {
 		const tidInput = document.querySelector('[data-testid="unique-tid"]') as HTMLInputElement;
 		const qaInput = document.querySelector('[data-qa="unique-qa"]') as HTMLInputElement;
 
-		const expectedId = buildUniqueSelector(idInput, document);
-		const expectedName = buildUniqueSelector(nameInput, document);
-		const expectedTid = buildUniqueSelector(tidInput, document);
-		const expectedQa = buildUniqueSelector(qaInput, document);
-		const expectedShadow = buildUniqueSelector(shadowInput, document);
+		const expectedId = buildDeepSelector(idInput, document);
+		const expectedName = buildDeepSelector(nameInput, document);
+		const expectedTid = buildDeepSelector(tidInput, document);
+		const expectedQa = buildDeepSelector(qaInput, document);
+		const expectedShadow = buildDeepSelector(shadowInput, document);
 
 		let docQueryCount = 0;
 		const origDocQsa = document.querySelectorAll.bind(document);
@@ -1125,6 +1127,147 @@ describe("domUtils CSS attribute selector injection regression tests", () => {
 			expect(delimTestIdSelector).toContain(":nth-of-type(");
 			expect(queryDeepSelector(document, delimTestIdSelector)).toBe(shadowDelimTestIdProbe);
 		}
+	});
+});
+
+describe("domUtils.collectAncestorShadowRoots", () => {
+	test("returns an empty array for light-DOM elements", () => {
+		const { document } = createDoc("<html><body><input id='light' /></body></html>");
+		const input = document.getElementById("light") as Element;
+		expect(collectAncestorShadowRoots(input)).toEqual([]);
+	});
+
+	test("collects nested ancestor shadow roots from innermost to outermost and honors maxDepth", () => {
+		const { document } = createDoc("<html><body><div id='host-0'></div></body></html>");
+		let currentHost = document.getElementById("host-0") as HTMLElement;
+		const shadows: ShadowRoot[] = [];
+
+		for (let i = 0; i < MAX_SHADOW_DOM_DEPTH + 2; i += 1) {
+			const shadow = currentHost.attachShadow({ mode: "open" });
+			shadows.push(shadow);
+			const next = document.createElement("div");
+			next.id = `host-${i + 1}`;
+			shadow.appendChild(next);
+			currentHost = next;
+		}
+
+		// Default maxDepth caps at MAX_SHADOW_DOM_DEPTH, starting from innermost shadow
+		const defaultCollected = collectAncestorShadowRoots(currentHost);
+		expect(defaultCollected).toHaveLength(MAX_SHADOW_DOM_DEPTH);
+		expect(defaultCollected).toEqual(shadows.slice(-MAX_SHADOW_DOM_DEPTH).reverse());
+
+		// Explicit maxDepth caps traversal earlier
+		const limited = collectAncestorShadowRoots(currentHost, 2);
+		expect(limited).toHaveLength(2);
+		expect(limited).toEqual(shadows.slice(-2).reverse());
+
+		// maxDepth = 0 collects nothing
+		expect(collectAncestorShadowRoots(currentHost, 0)).toEqual([]);
+	});
+
+	test("terminates cleanly when a cyclic shadow root chain is encountered", () => {
+		const hostA = { getRootNode: () => shadowB } as unknown as Element;
+		const hostB = { getRootNode: () => shadowA } as unknown as Element;
+		const shadowA = { nodeType: 11, host: hostA } as unknown as ShadowRoot;
+		const shadowB = { nodeType: 11, host: hostB } as unknown as ShadowRoot;
+		const target = { getRootNode: () => shadowA } as unknown as Element;
+
+		const roots = collectAncestorShadowRoots(target, 10);
+		expect(roots).toEqual([shadowA, shadowB]);
+	});
+});
+
+describe("domUtils.observeShadowRoot & observeShadowRoots", () => {
+	test("registers new shadow roots once, forwards options, and deduplicates subsequent calls", () => {
+		const { document } = createDoc(
+			"<html><body><div id='h1'></div><div id='h2'></div></body></html>",
+		);
+		const s1 = (document.getElementById("h1") as HTMLElement).attachShadow({ mode: "open" });
+		const s2 = (document.getElementById("h2") as HTMLElement).attachShadow({ mode: "open" });
+
+		const calls: Array<{ target: Node; options?: MutationObserverInit }> = [];
+		const observer = {
+			observe(target: Node, options?: MutationObserverInit) {
+				calls.push({ target, options });
+			},
+		} as unknown as MutationObserver;
+		const observedRoots = new WeakSet<Node>();
+		const options: MutationObserverInit = { childList: true, subtree: true };
+
+		expect(observeShadowRoot(observer, s1, observedRoots, options)).toBe(true);
+		expect(observedRoots.has(s1)).toBe(true);
+		expect(calls).toEqual([{ target: s1, options }]);
+
+		// Duplicate registration is a no-op returning false
+		expect(observeShadowRoot(observer, s1, observedRoots, options)).toBe(false);
+		expect(calls).toHaveLength(1);
+
+		// Batch registration skips already-tracked s1 and registers s2
+		expect(observeShadowRoots(observer, [s1, s2], observedRoots, options)).toBe(true);
+		expect(observedRoots.has(s2)).toBe(true);
+		expect(calls).toEqual([
+			{ target: s1, options },
+			{ target: s2, options },
+		]);
+
+		// Batch with only already-tracked roots or empty list returns false
+		expect(observeShadowRoots(observer, [s1, s2], observedRoots, options)).toBe(false);
+		expect(observeShadowRoots(observer, [], observedRoots, options)).toBe(false);
+		expect(calls).toHaveLength(2);
+	});
+
+	test("suppresses observer.observe errors, records root before observing, and still returns true", () => {
+		const { document } = createDoc(
+			"<html><body><div id='h1'></div><div id='h2'></div></body></html>",
+		);
+		const failingShadow = (document.getElementById("h1") as HTMLElement).attachShadow({
+			mode: "open",
+		});
+		const healthyShadow = (document.getElementById("h2") as HTMLElement).attachShadow({
+			mode: "open",
+		});
+
+		const observedRoots = new WeakSet<Node>();
+		const attempted: Node[] = [];
+		let trackedBeforeObserve = false;
+
+		const observer = {
+			observe(target: Node) {
+				attempted.push(target);
+				if (target === failingShadow) {
+					trackedBeforeObserve = observedRoots.has(failingShadow);
+					throw new Error("Unobservable shadow root");
+				}
+			},
+		} as unknown as MutationObserver;
+		const options: MutationObserverInit = { childList: true, subtree: true };
+
+		expect(observeShadowRoot(observer, failingShadow, observedRoots, options)).toBe(true);
+		expect(trackedBeforeObserve).toBe(true);
+		expect(observedRoots.has(failingShadow)).toBe(true);
+
+		// Calling again does not retry the failed root and returns false
+		expect(observeShadowRoot(observer, failingShadow, observedRoots, options)).toBe(false);
+		expect(attempted).toEqual([failingShadow]);
+
+		// Batch continues observing subsequent roots even if an earlier one throws
+		const freshRoots = new WeakSet<Node>();
+		const batchAttempted: Node[] = [];
+		const batchObserver = {
+			observe(target: Node) {
+				batchAttempted.push(target);
+				if (target === failingShadow) {
+					throw new Error("Unobservable shadow root");
+				}
+			},
+		} as unknown as MutationObserver;
+
+		expect(
+			observeShadowRoots(batchObserver, [failingShadow, healthyShadow], freshRoots, options),
+		).toBe(true);
+		expect(batchAttempted).toEqual([failingShadow, healthyShadow]);
+		expect(freshRoots.has(failingShadow)).toBe(true);
+		expect(freshRoots.has(healthyShadow)).toBe(true);
 	});
 });
 

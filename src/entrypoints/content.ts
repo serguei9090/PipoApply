@@ -2,7 +2,6 @@ import { isSameApplicationUrl } from "../core/ats";
 import {
 	type FieldReviewMetadata,
 	type FieldUndoSnapshot,
-	LAST_AUTO_SAVE_UNDO_KEY,
 	type ResumeFilePayload,
 	applyFieldMetadata,
 	clearFieldHighlightForElement,
@@ -655,23 +654,6 @@ export function initContentScript(): void {
 						if (!res?.ok || !res.savedCount || res.savedCount <= 0) return;
 						const count = res.savedCount;
 						const undoItems = res.undoItems ?? [];
-						if (
-							undoItems.length > 0 &&
-							typeof chrome !== "undefined" &&
-							chrome.storage?.session?.set
-						) {
-							void chrome.storage.session
-								.set({
-									[LAST_AUTO_SAVE_UNDO_KEY]: {
-										undoItems,
-										savedCount: count,
-										savedAt: Date.now(),
-									},
-								})
-								.catch(() => {
-									// Ignore if chrome.storage.session is restricted in content script context.
-								});
-						}
 						const label =
 							count === 1
 								? "Saved 1 custom answer to Dictionary"
