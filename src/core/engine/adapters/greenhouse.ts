@@ -6,6 +6,7 @@ import {
 } from "../domUtils";
 import {
 	getDefaultCanonicalAliases,
+	isReactSelectEligibleElement,
 	matchesAtsPlatform,
 	validateCanonicalKeyForField,
 } from "./adapterUtils";
@@ -106,6 +107,9 @@ export const greenhouseAdapter: AtsAdapter = {
 	getCanonicalAliases: getDefaultCanonicalAliases,
 
 	isReactSelect(el: Element): boolean {
+		if (!isReactSelectEligibleElement(el)) {
+			return false;
+		}
 		return Boolean(
 			el.classList.contains("select__input") ||
 				el.id.startsWith("react-select-") ||

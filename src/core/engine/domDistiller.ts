@@ -1164,23 +1164,13 @@ function inferFieldKind(el: Element, adapter: AtsAdapter): FieldKind | null {
 	const role = el.getAttribute("role")?.toLowerCase();
 
 	if (tag === "select") return "select";
-
-	if (
-		role === "combobox" ||
-		(tag === "button" && el.getAttribute("aria-haspopup")?.toLowerCase() === "listbox") ||
-		adapter.isReactSelect?.(el)
-	) {
-		return "combobox";
-	}
-
-	if (role === "radiogroup") {
-		return "radio";
-	}
-
 	if (tag === "textarea") return "textarea";
+	if (role === "radiogroup") return "radio";
+	if (role === "checkbox") return "checkbox";
 
 	if (tag === "input") {
-		const type = (el.getAttribute("type") ?? "text").toLowerCase();
+		const rawType = el.getAttribute("type")?.trim().toLowerCase();
+		const type = rawType || "text";
 		if (
 			type === "hidden" ||
 			type === "submit" ||
@@ -1208,13 +1198,26 @@ function inferFieldKind(el: Element, adapter: AtsAdapter): FieldKind | null {
 			case "date":
 			case "month":
 				return "date";
+			case "text":
+			case "search":
+				if (role === "combobox" || adapter.isReactSelect?.(el)) {
+					return "combobox";
+				}
+				return "text";
 			default:
+				if (role === "combobox") {
+					return "combobox";
+				}
 				return "text";
 		}
 	}
 
-	if (el.getAttribute("role") === "checkbox") {
-		return "checkbox";
+	if (
+		role === "combobox" ||
+		(tag === "button" && el.getAttribute("aria-haspopup")?.toLowerCase() === "listbox") ||
+		adapter.isReactSelect?.(el)
+	) {
+		return "combobox";
 	}
 
 	return null;
@@ -1732,6 +1735,9 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			kind === "combobox"
 				? createCompositeComboboxDescriptor(el, scanContext.visibilityCache)
 				: null;
+		if (compositeDescriptor?.innerInput) {
+			seenElements.add(compositeDescriptor.innerInput);
+		}
 		if (
 			compositeDescriptor
 				? compositeDescriptor.isDisabled()
@@ -1741,11 +1747,11 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 			continue;
 		}
 
-		// Deduplicate ARIA 1.1 composite comboboxes: when a text input is nested inside
+		// Deduplicate ARIA 1.1 composite comboboxes: when a text or combobox input is nested inside
 		// a [role="combobox"] container, skip the inner input so only the combobox emits a field.
 		if (
 			el.tagName.toLowerCase() === "input" &&
-			kind === "text" &&
+			(kind === "text" || kind === "combobox") &&
 			el.parentElement?.closest('[role="combobox"]')
 		) {
 			continue;
