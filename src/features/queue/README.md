@@ -11,7 +11,8 @@ See also [./components/README.md](./components/README.md), [../../core/messaging
 ## Invariants
 - URL ingestion accepts only valid `http:`/`https:` URLs and deduplicates against existing queue entries.
 - Queue state conforms to `QueueStateSchema`; `TabQueueView` never writes queue state to `localStore` directly and instead delegates all mutations to the background worker via runtime messages.
-- Queue start is gated by `evaluateQueueStartPreflight`: when profile readiness or active autofill categories are missing, `Start` is disabled, `QUEUE_START` is blocked, and an inline `queue-preflight-banner` notice is shown with direct navigation to the target Dashboard section.
+- Queue start and resume are gated by `evaluateQueueStartPreflight`: when profile readiness or active autofill categories are missing, both `Start` and `Resume` are disabled, both `QUEUE_START` and `QUEUE_RESUME` are blocked, and an inline `queue-preflight-banner` notice is shown with direct navigation to the target Dashboard section.
+- `QUEUE_RETRY_ITEM` returns explicit `QueueRetryOutcome` values (`started`, `queued_running`, `requeued_paused`, and `requeued_blocked`) so the UI can reflect whether a retried item started immediately, joined a running queue, or remained requeued while paused or preflight-blocked.
 
 ## Side Effects
 - Hydrates queue state via `QUEUE_GET_STATE` (falling back to read-only `localStore.getQueueState` when the background worker is unavailable), reads `localStore.getProfile` and `localStore.getSettings` when mounted standalone without parent props, and subscribes to `chrome.storage.onChanged` (`local` area) for live `STORAGE_KEYS.queueState`, `STORAGE_KEYS.profile`, and `STORAGE_KEYS.settings` updates.

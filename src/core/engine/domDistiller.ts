@@ -1815,9 +1815,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				? (index.radiosByName.get(treeRoot)?.get(groupName) ?? [el as HTMLInputElement])
 				: [el as HTMLInputElement];
 
-			const options = radios
-				.map((r) => resolveFieldLabel(r, doc, index) || r.value)
-				.filter(Boolean);
+			const options = radios.map((r) => resolveInputLabelText(r, doc, index)).filter(Boolean);
 			const currentValue = readRadioGroupValueInternal(el, doc, index);
 
 			const groupLabel = resolveNativeRadioGroupLabel(el, radios, doc, index, groupName);

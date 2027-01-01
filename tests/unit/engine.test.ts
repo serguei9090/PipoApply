@@ -2096,6 +2096,88 @@ describe("DOM distillation & heuristic regressions (ARIA radiogroups, file visib
 		expect(q101?.label).toBe("question_101");
 	});
 
+	test("uses resolveInputLabelText for native radio options so field.options matches field.currentValue without leaking wrapper legends, labels, or names", () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<fieldset>
+						<legend>Preferred work arrangement</legend>
+						<input type="radio" name="work_mode" value="Remote" checked />
+						<input type="radio" name="work_mode" value="Hybrid" />
+						<input type="radio" name="work_mode" value="Onsite" />
+					</fieldset>
+
+					<div class="field">
+						<label class="field-label">Will you require sponsorship?</label>
+						<input id="mix-yes" type="radio" name="mixed_sponsorship" value="y" />
+						<label for="mix-yes">Yes, I require sponsorship</label>
+						<input type="radio" name="mixed_sponsorship" value="No" checked />
+						<input type="radio" name="mixed_sponsorship" value="unsure" aria-label="Not sure yet" />
+					</div>
+
+					<input id="raw-opt-1" type="radio" name="unwrapped_choice" value="OptionA" />
+					<input id="raw-opt-2" type="radio" name="unwrapped_choice" value="OptionB" checked />
+
+					<fieldset>
+						<legend>Optional preference</legend>
+						<input type="radio" name="empty_val_group" value="" />
+						<input type="radio" name="empty_val_group" value="   " />
+						<input type="radio" name="empty_val_group" value="ValidChoice" checked />
+					</fieldset>
+
+					<div id="shadow-unlabeled-host"></div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+
+		const shadowHost = doc.getElementById("shadow-unlabeled-host") as HTMLElement;
+		const shadow = shadowHost.attachShadow({ mode: "open" });
+		shadow.innerHTML = `
+			<fieldset>
+				<legend>Shadow availability</legend>
+				<input id="sh-now" type="radio" name="shadow_avail" value="now" />
+				<label for="sh-now">Immediately</label>
+				<input type="radio" name="shadow_avail" value="TwoWeeks" checked />
+			</fieldset>
+		`;
+
+		const summary = distillDom(doc, "https://example.com/apply");
+		const byName = new Map(
+			summary.fields.filter((f) => f.kind === "radio").map((f) => [f.name, f]),
+		);
+
+		const workMode = byName.get("work_mode");
+		expect(workMode?.label).toBe("Preferred work arrangement");
+		expect(workMode?.options).toEqual(["Remote", "Hybrid", "Onsite"]);
+		expect(workMode?.currentValue).toBe("Remote");
+		expect(workMode?.options).toContain(workMode?.currentValue ?? "");
+
+		const mixedSponsorship = byName.get("mixed_sponsorship");
+		expect(mixedSponsorship?.label).toBe("Will you require sponsorship?");
+		expect(mixedSponsorship?.options).toEqual(["Yes, I require sponsorship", "No", "Not sure yet"]);
+		expect(mixedSponsorship?.currentValue).toBe("No");
+		expect(mixedSponsorship?.options).toContain(mixedSponsorship?.currentValue ?? "");
+
+		const unwrapped = byName.get("unwrapped_choice");
+		expect(unwrapped?.label).toBe("unwrapped_choice");
+		expect(unwrapped?.options).toEqual(["OptionA", "OptionB"]);
+		expect(unwrapped?.currentValue).toBe("OptionB");
+		expect(unwrapped?.options).toContain(unwrapped?.currentValue ?? "");
+
+		const emptyValGroup = byName.get("empty_val_group");
+		expect(emptyValGroup?.label).toBe("Optional preference");
+		expect(emptyValGroup?.options).toEqual(["ValidChoice"]);
+		expect(emptyValGroup?.currentValue).toBe("ValidChoice");
+
+		const shadowAvail = byName.get("shadow_avail");
+		expect(shadowAvail?.label).toBe("Shadow availability");
+		expect(shadowAvail?.options).toEqual(["Immediately", "TwoWeeks"]);
+		expect(shadowAvail?.currentValue).toBe("TwoWeeks");
+		expect(shadowAvail?.options).toContain(shadowAvail?.currentValue ?? "");
+	});
+
 	test("enforces ancestor visibility for file inputs while preserving Greenhouse self-hidden file inputs", () => {
 		const ghUrl = "https://boards.greenhouse.io/acmegames/jobs/1234567";
 		const { document: ghDoc } = loadFixture("greenhouse.html", ghUrl);
