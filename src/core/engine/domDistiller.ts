@@ -15,7 +15,7 @@ import { leverAdapter } from "./adapters/lever";
 import { ripplingAdapter } from "./adapters/rippling";
 import { smartrecruitersAdapter } from "./adapters/smartrecruiters";
 import { taleoAdapter } from "./adapters/taleo";
-import type { AtsAdapter } from "./adapters/types";
+import { type AtsAdapter, OPEN_ENDED_ELIGIBLE_FIELD_KINDS } from "./adapters/types";
 import { workableAdapter } from "./adapters/workable";
 import { workdayAdapter } from "./adapters/workday";
 import {
@@ -1899,7 +1899,9 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		});
 		const combinedText = `${label} ${name} ${id}`;
 		const isEeo = EEO_PATTERN.test(combinedText);
-		const isOpenEnded = kind === "textarea" || (!isEeo && OPEN_ENDED_PATTERN.test(label));
+		const isOpenEnded =
+			kind === "textarea" ||
+			(OPEN_ENDED_ELIGIBLE_FIELD_KINDS.has(kind) && !isEeo && OPEN_ENDED_PATTERN.test(label));
 
 		pushField({
 			el,

@@ -78,6 +78,10 @@ export interface CanonicalFieldContract {
 	readonly rejectNonApplicantModifier: boolean;
 }
 
+export const OPEN_ENDED_ELIGIBLE_FIELD_KINDS: ReadonlySet<FieldIdentity["kind"]> = new Set<
+	FieldIdentity["kind"]
+>(["textarea", "text"]);
+
 const TEXT_ONLY_KINDS: ReadonlyArray<FieldIdentity["kind"]> = ["text"];
 const EMAIL_KINDS: ReadonlyArray<FieldIdentity["kind"]> = ["email", "text"];
 const PHONE_KINDS: ReadonlyArray<FieldIdentity["kind"]> = ["tel", "text", "number"];

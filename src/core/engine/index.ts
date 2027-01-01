@@ -72,6 +72,7 @@ export {
 	type DateSegment,
 	type FieldIdentity,
 	MAX_JOB_DESCRIPTION_CHARS,
+	OPEN_ENDED_ELIGIBLE_FIELD_KINDS,
 	type PageMetadata,
 } from "./adapters/types";
 export {
