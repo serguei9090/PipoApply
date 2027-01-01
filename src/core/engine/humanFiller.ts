@@ -35,7 +35,6 @@ import {
 	getExplicitAttachmentChipNames,
 	normalizeLabel,
 	readComboboxRenderedValues,
-	readComboboxValue,
 	resolveInputLabelText,
 } from "./domDistiller";
 import {
@@ -1562,6 +1561,18 @@ function addAcceptedValue(target: string[], candidate: string | null | undefined
 	}
 }
 
+function isSafeVerifiedComboboxValue(
+	candidate: string | null | undefined,
+	intendedValue: string,
+	appliedValue: string,
+): candidate is string {
+	const trimmed = candidate?.trim();
+	if (!trimmed) return false;
+	if (hasTextPolarityConflict(intendedValue, trimmed)) return false;
+	if (hasTextPolarityConflict(appliedValue, trimmed)) return false;
+	return true;
+}
+
 function collectRadioAcceptedValues(
 	doc: Document,
 	groupName: string,
@@ -1984,12 +1995,18 @@ export async function fillForm(
 	const checkboxIntentByFieldId = new Map<string, boolean>();
 	const dateSegmentByFieldId = new Map<string, DateSegment>();
 	const auditMetaByFieldId = new Map<string, ValueMatchOptions>();
+	interface MultiselectAuditEntry {
+		applied: string;
+		intendedValue: string;
+		acceptedValues: string[];
+	}
 	const multiselectAuditByFieldId = new Map<
 		string,
 		{
 			preFillChips: string[];
 			requestedSkills: string[];
 			appliedSkills: string[];
+			entries: MultiselectAuditEntry[];
 		}
 	>();
 	const fileUploadAuditByFieldId = new Map<
@@ -2592,6 +2609,7 @@ export async function fillForm(
 									.map((item) => item.trim())
 									.filter(Boolean);
 					const appliedSkills: string[] = [];
+					const appliedEntries: MultiselectAuditEntry[] = [];
 					let alreadyPresentCount = 0;
 					for (const skill of requestedSkills) {
 						if (signal?.aborted) {
@@ -2601,6 +2619,7 @@ export async function fillForm(
 							alreadyPresentCount += 1;
 							continue;
 						}
+						const preSkillChips = readComboboxRenderedValues(el);
 						const res = await fillCombobox(el as HTMLElement, skill, {
 							timeoutMs: comboboxTimeoutMs,
 							signal,
@@ -2610,7 +2629,29 @@ export async function fillForm(
 						}
 						if (res.status === "filled") {
 							const appliedSkill = res.matchedText ?? skill;
+							const entryAccepted: string[] = [];
+							addAcceptedValue(entryAccepted, appliedSkill);
+							if (isSafeVerifiedComboboxValue(res.matchedValue, skill, appliedSkill)) {
+								addAcceptedValue(entryAccepted, res.matchedValue);
+								presentChipKeys.add(normalizeLabel(res.matchedValue));
+							}
+							const parsedSkill = parseParentheticalDisplay(appliedSkill);
+							if (parsedSkill) {
+								addAcceptedValue(entryAccepted, parsedSkill.code);
+								addAcceptedValue(entryAccepted, parsedSkill.base);
+							}
+							if (
+								preSkillChips.length === 0 &&
+								isSafeVerifiedComboboxValue(res.committedValue, skill, appliedSkill)
+							) {
+								addAcceptedValue(entryAccepted, res.committedValue);
+							}
 							appliedSkills.push(appliedSkill);
+							appliedEntries.push({
+								applied: appliedSkill,
+								intendedValue: skill,
+								acceptedValues: entryAccepted,
+							});
 							presentChipKeys.add(normalizeLabel(appliedSkill));
 						}
 					}
@@ -2640,6 +2681,7 @@ export async function fillForm(
 							preFillChips,
 							requestedSkills,
 							appliedSkills,
+							entries: appliedEntries,
 						});
 						recordFilledOutcome(appliedSkills.join(", "), {
 							needsReview: skillsNeedsReview,
@@ -2676,6 +2718,9 @@ export async function fillForm(
 						const appliedValue = res.matchedText ?? valueToApply;
 						const comboAccepted: string[] = [];
 						addAcceptedValue(comboAccepted, appliedValue);
+						if (isSafeVerifiedComboboxValue(res.matchedValue, valueToApply, appliedValue)) {
+							addAcceptedValue(comboAccepted, res.matchedValue);
+						}
 						if (isMonthField) {
 							for (const alias of getMonthAliases(valueToApply)) {
 								addAcceptedValue(comboAccepted, alias);
@@ -2686,15 +2731,9 @@ export async function fillForm(
 							addAcceptedValue(comboAccepted, parsedCombo.code);
 							addAcceptedValue(comboAccepted, parsedCombo.base);
 						}
-						const committedReadback = readComboboxValue(el);
-						if (
-							committedReadback &&
-							valuesMatchAfterFill(appliedValue, committedReadback, "combobox", {
-								acceptedValues: comboAccepted,
-								intendedValue: valueToApply,
-							})
-						) {
-							addAcceptedValue(comboAccepted, committedReadback);
+						const multiselectEntryAccepted = [...comboAccepted];
+						if (isSafeVerifiedComboboxValue(res.committedValue, valueToApply, appliedValue)) {
+							addAcceptedValue(comboAccepted, res.committedValue);
 						}
 						auditMetaByFieldId.set(field.fieldId, {
 							acceptedValues: comboAccepted,
@@ -2705,6 +2744,13 @@ export async function fillForm(
 								preFillChips,
 								requestedSkills: [valueToApply],
 								appliedSkills: [appliedValue],
+								entries: [
+									{
+										applied: appliedValue,
+										intendedValue: valueToApply,
+										acceptedValues: multiselectEntryAccepted,
+									},
+								],
 							});
 						}
 						recordFilledOutcome(appliedValue);
@@ -3077,11 +3123,19 @@ export async function fillForm(
 							.split(",")
 							.map((chip) => chip.trim())
 							.filter(Boolean);
-			const allAppliedPresent = multiselectAudit.appliedSkills.every((applied) =>
+			const allAppliedPresent = multiselectAudit.entries.every((entry) =>
 				postChips.some(
 					(chip) =>
-						normalizeLabel(chip) === normalizeLabel(applied) ||
-						valuesMatchAfterFill(applied, chip, "combobox"),
+						(!hasTextPolarityConflict(entry.intendedValue, chip) &&
+							!hasTextPolarityConflict(entry.applied, chip) &&
+							(normalizeLabel(chip) === normalizeLabel(entry.applied) ||
+								entry.acceptedValues.some(
+									(accepted) => normalizeLabel(chip) === normalizeLabel(accepted),
+								))) ||
+						valuesMatchAfterFill(entry.applied, chip, "combobox", {
+							acceptedValues: entry.acceptedValues,
+							intendedValue: entry.intendedValue,
+						}),
 				),
 			);
 			if (!postField.filled || !allAppliedPresent) {
