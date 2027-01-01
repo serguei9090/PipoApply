@@ -2,10 +2,12 @@ import { describe, expect, test } from "bun:test";
 import {
 	ScanFrameMessageSchema,
 	ScanResultMessageSchema,
+	SyncElectedFrameMessageSchema,
 	SyncTabGateStateMessageSchema,
 } from "../../src/core/messaging/protocol";
 import type { FrameScanSummary } from "../../src/core/schema";
 import {
+	applySyncedElectedFrame,
 	applySyncedTabGateState,
 	mergePushedScanResult,
 } from "../../src/entrypoints/sidepanel/SidePanelApp";
@@ -1965,7 +1967,7 @@ describe("centralized tab gate state, dynamic iframe injection, and shortcut blo
 		}
 	});
 
-	test("mergePushedScanResult promotes fillable child SCAN_RESULT over empty frame 0 with merged top-frame gate and metadata", () => {
+	test("mergePushedScanResult does not run local child promotion; applySyncedElectedFrame applies background-authoritative SYNC_ELECTED_FRAME", () => {
 		const emptyTopFrame = makeSummary({
 			frameId: 0,
 			atsPlatform: "custom",
@@ -1997,6 +1999,7 @@ describe("centralized tab gate state, dynamic iframe injection, and shortcut blo
 			gateReasons: [],
 		});
 
+		// Side panel must not promote child frames locally on raw SCAN_RESULT pushes.
 		const merged = mergePushedScanResult({
 			currentScan: emptyTopFrame,
 			activeTabId: 10,
@@ -2004,18 +2007,426 @@ describe("centralized tab gate state, dynamic iframe injection, and shortcut blo
 			senderTabId: 10,
 			senderFrameId: 42,
 		});
+		expect(merged).toBeNull();
 
-		expect(merged).not.toBeNull();
-		expect(merged?.frameId).toBe(42);
-		expect(merged?.fieldCount).toBe(1);
-		expect(merged?.fields[0]?.frameId).toBe(42);
-		expect(merged?.company).toBe("Stripe");
-		expect(merged?.role).toBe("Staff Engineer");
-		expect(merged?.jobKey).toBe("stripe:789");
-		expect(merged?.jobDescription).toBe("Build payments APIs.");
-		expect(merged?.hasCaptcha).toBe(true);
-		expect(merged?.gateSeverity).toBe("blocking");
-		expect(merged?.gateReasons).toEqual(["recaptcha"]);
+		// Background-authoritative SYNC_ELECTED_FRAME switches the active tab to frame 42.
+		const syncMessage = SyncElectedFrameMessageSchema.parse({
+			type: "SYNC_ELECTED_FRAME",
+			tabId: 10,
+			summary: {
+				...childPush,
+				frameId: 42,
+				company: "Stripe",
+				role: "Staff Engineer",
+				jobKey: "stripe:789",
+				jobDescription: "Build payments APIs.",
+			},
+			topFrameGate: {
+				hasCaptcha: true,
+				hasLoginWall: false,
+				gateSeverity: "blocking",
+				gateReasons: ["recaptcha"],
+			},
+			canUndo: true,
+			undoableFieldCount: 1,
+		});
+		const synced = applySyncedElectedFrame({
+			activeTabId: 10,
+			message: syncMessage,
+		});
+		expect(synced).not.toBeNull();
+		expect(synced?.nextScan.frameId).toBe(42);
+		expect(synced?.nextScan.fieldCount).toBe(1);
+		expect(synced?.nextScan.fields[0]?.frameId).toBe(42);
+		expect(synced?.nextScan.company).toBe("Stripe");
+		expect(synced?.nextScan.role).toBe("Staff Engineer");
+		expect(synced?.nextScan.jobKey).toBe("stripe:789");
+		expect(synced?.nextScan.jobDescription).toBe("Build payments APIs.");
+		expect(synced?.nextScan.hasCaptcha).toBe(true);
+		expect(synced?.nextScan.gateSeverity).toBe("blocking");
+		expect(synced?.nextScan.gateReasons).toEqual(["recaptcha"]);
+		expect(synced?.topFrameGate?.hasCaptcha).toBe(true);
+
+		// Inactive tab SYNC_ELECTED_FRAME is ignored.
+		expect(
+			applySyncedElectedFrame({
+				activeTabId: 99,
+				message: syncMessage,
+			}),
+		).toBeNull();
+	});
+
+	test("background promotes higher-scoring child iframe over non-empty frame 0, promotes second higher-scoring child iframe, and promotes/guards overlay FILL_COMPLETE", async () => {
+		const prevChrome = (globalThis as { chrome?: unknown }).chrome;
+		const session = createMockSessionStorage();
+		const runtimeMessages: Array<Record<string, unknown>> = [];
+		const sentTabMessages: Array<{
+			tabId: number;
+			msg: Record<string, unknown>;
+			opts?: { frameId?: number };
+		}> = [];
+		const badgeUpdates: Array<{ tabId?: number; text: string }> = [];
+
+		(globalThis as { chrome?: unknown }).chrome = {
+			storage: { session: session.api },
+			action: {
+				setBadgeText: async (details: { tabId?: number; text: string }) => {
+					badgeUpdates.push(details);
+				},
+				setBadgeBackgroundColor: async () => {},
+				setTitle: async () => {},
+			},
+			runtime: {
+				sendMessage: async (msg: Record<string, unknown>) => {
+					runtimeMessages.push(msg);
+					return { ok: true };
+				},
+			},
+			tabs: {
+				sendMessage: async (
+					tabId: number,
+					msg: Record<string, unknown>,
+					opts?: { frameId?: number },
+				) => {
+					sentTabMessages.push({ tabId, msg, opts });
+					return { ok: true };
+				},
+			},
+		};
+
+		try {
+			const { handleBackgroundMessage, ELECTED_FRAMES_KEY } = await import(
+				"../../src/entrypoints/background"
+			);
+			const dispatch = (msg: unknown, sender: chrome.runtime.MessageSender) =>
+				new Promise<void>((resolve) => {
+					handleBackgroundMessage(msg, sender, () => resolve());
+				});
+
+			const topSearchField = makeSummary({ frameId: 0 }).fields[0];
+			if (!topSearchField) throw new Error("Expected top field");
+
+			// 1. Frame 0 has 1 input (search bar), top-frame job metadata, and a blocking gate.
+			await dispatch(
+				{
+					type: "SCAN_RESULT",
+					summary: makeSummary({
+						frameId: 0,
+						url: "https://careers.acme.com/jobs/900",
+						atsPlatform: "custom",
+						company: "Acme Corp",
+						role: "Principal Engineer",
+						jobKey: "acme:900",
+						jobDescription: "Lead core platform architecture.",
+						fieldCount: 1,
+						requiredCount: 0,
+						hasCaptcha: true,
+						hasLoginWall: false,
+						gateSeverity: "blocking",
+						gateReasons: ["recaptcha"],
+						fields: [{ ...topSearchField, fieldId: "f-0-search", required: false, filled: false }],
+					}),
+				},
+				{
+					tab: { id: 90, url: "https://careers.acme.com/jobs/900" } as chrome.tabs.Tab,
+					frameId: 0,
+				},
+			);
+
+			expect(
+				(session.store[ELECTED_FRAMES_KEY] as Record<string, { frameId: number }>)["90"]?.frameId,
+			).toBe(0);
+			expect(
+				runtimeMessages.some(
+					(m) =>
+						m.type === "SYNC_ELECTED_FRAME" &&
+						m.tabId === 90 &&
+						(m.summary as { frameId?: number })?.frameId === 0,
+				),
+			).toBe(true);
+
+			// 2. Late child iframe 42 (marketing widget, 2 custom fields) outscores non-empty frame 0 -> promoted + SYNC_ELECTED_FRAME broadcast
+			const child42Field1 = { ...topSearchField, fieldId: "f-42-1", frameId: 0, required: true };
+			const child42Field2 = { ...topSearchField, fieldId: "f-42-2", frameId: 0, required: false };
+			runtimeMessages.length = 0;
+			badgeUpdates.length = 0;
+			await dispatch(
+				{
+					type: "SCAN_RESULT",
+					summary: makeSummary({
+						frameId: 0,
+						url: "https://widget.example.com/embed",
+						atsPlatform: "custom",
+						company: "Job Application",
+						role: "Application",
+						jobKey: "",
+						jobDescription: "",
+						fieldCount: 2,
+						requiredCount: 1,
+						hasCaptcha: false,
+						hasLoginWall: false,
+						gateSeverity: "none",
+						gateReasons: [],
+						fields: [child42Field1, child42Field2],
+					}),
+				},
+				{
+					tab: { id: 90, url: "https://careers.acme.com/jobs/900" } as chrome.tabs.Tab,
+					frameId: 42,
+				},
+			);
+
+			expect(
+				(session.store[ELECTED_FRAMES_KEY] as Record<string, { frameId: number }>)["90"]?.frameId,
+			).toBe(42);
+			expect(badgeUpdates.at(-1)).toEqual({ tabId: 90, text: "1" });
+			const promoted42Broadcast = runtimeMessages.find(
+				(m) =>
+					m.type === "SYNC_ELECTED_FRAME" &&
+					m.tabId === 90 &&
+					(m.summary as { frameId?: number })?.frameId === 42,
+			);
+			expect(promoted42Broadcast).toBeDefined();
+			expect(promoted42Broadcast?.summary).toMatchObject({
+				frameId: 42,
+				company: "Acme Corp",
+				role: "Principal Engineer",
+				jobKey: "acme:900",
+				jobDescription: "Lead core platform architecture.",
+				hasCaptcha: true,
+				gateSeverity: "blocking",
+				gateReasons: ["recaptcha"],
+			});
+
+			// 3. Second child iframe 77 (Greenhouse ATS, 3 required fields) outscores child 42 -> child-to-child promotion!
+			const child77Fields = [
+				{ ...topSearchField, fieldId: "f-77-1", frameId: 0, required: true, filled: false },
+				{ ...topSearchField, fieldId: "f-77-2", frameId: 0, required: true, filled: false },
+				{ ...topSearchField, fieldId: "f-77-3", frameId: 0, required: true, filled: false },
+			];
+			runtimeMessages.length = 0;
+			badgeUpdates.length = 0;
+			await dispatch(
+				{
+					type: "SCAN_RESULT",
+					summary: makeSummary({
+						frameId: 0,
+						url: "https://boards.greenhouse.io/embed/job_app?for=acme",
+						atsPlatform: "greenhouse",
+						company: "Greenhouse",
+						role: "Job Application",
+						jobKey: "",
+						jobDescription: "",
+						fieldCount: 3,
+						requiredCount: 3,
+						hasCaptcha: false,
+						hasLoginWall: false,
+						gateSeverity: "none",
+						gateReasons: [],
+						fields: child77Fields,
+					}),
+				},
+				{
+					tab: { id: 90, url: "https://careers.acme.com/jobs/900" } as chrome.tabs.Tab,
+					frameId: 77,
+				},
+			);
+
+			expect(
+				(session.store[ELECTED_FRAMES_KEY] as Record<string, { frameId: number }>)["90"]?.frameId,
+			).toBe(77);
+			expect(badgeUpdates.at(-1)).toEqual({ tabId: 90, text: "3" });
+			const promoted77Broadcast = runtimeMessages.find(
+				(m) =>
+					m.type === "SYNC_ELECTED_FRAME" &&
+					m.tabId === 90 &&
+					(m.summary as { frameId?: number })?.frameId === 77,
+			);
+			expect(promoted77Broadcast).toBeDefined();
+			expect(promoted77Broadcast?.summary).toMatchObject({
+				frameId: 77,
+				company: "Acme Corp",
+				role: "Principal Engineer",
+				jobKey: "acme:900",
+				jobDescription: "Lead core platform architecture.",
+				hasCaptcha: true,
+				gateSeverity: "blocking",
+			});
+
+			// 4. Cancelled and errored FILL_COMPLETE from non-elected child frame 88 MUST NOT promote or alter badge
+			runtimeMessages.length = 0;
+			badgeUpdates.length = 0;
+			await dispatch(
+				{
+					type: "FILL_COMPLETE",
+					tabId: 90,
+					frameId: 88,
+					filledCount: 0,
+					totalCount: 2,
+					missingFields: [],
+					summary: makeSummary({ frameId: 0, fieldCount: 2, requiredCount: 2 }),
+					cancelled: true,
+					hasCaptcha: false,
+					hasLoginWall: false,
+					blockedByGate: false,
+				},
+				{
+					tab: { id: 90, url: "https://careers.acme.com/jobs/900" } as chrome.tabs.Tab,
+					frameId: 88,
+				},
+			);
+			await dispatch(
+				{
+					type: "FILL_COMPLETE",
+					tabId: 90,
+					frameId: 88,
+					filledCount: 0,
+					totalCount: 2,
+					missingFields: [],
+					summary: makeSummary({ frameId: 0, fieldCount: 2, requiredCount: 2 }),
+					cancelled: false,
+					hasCaptcha: false,
+					hasLoginWall: false,
+					blockedByGate: false,
+					error: "Iframe detached",
+				},
+				{
+					tab: { id: 90, url: "https://careers.acme.com/jobs/900" } as chrome.tabs.Tab,
+					frameId: 88,
+				},
+			);
+			expect(
+				(session.store[ELECTED_FRAMES_KEY] as Record<string, { frameId: number }>)["90"]?.frameId,
+			).toBe(77);
+			expect(badgeUpdates.length).toBe(0);
+			expect(runtimeMessages.some((m) => m.type === "SYNC_ELECTED_FRAME")).toBe(false);
+
+			// 5. Successful non-cancelled, non-errored overlay FILL_COMPLETE from non-elected child frame 88 promotes frame 88, preserves top-frame metadata/gate, updates badge, and broadcasts SYNC_ELECTED_FRAME
+			const overlayMissingField = {
+				...topSearchField,
+				fieldId: "f-88-missing",
+				frameId: 0,
+				required: true,
+				filled: false,
+			};
+			const overlayFilledField = {
+				...topSearchField,
+				fieldId: "f-88-filled",
+				frameId: 0,
+				required: true,
+				filled: true,
+			};
+			await dispatch(
+				{
+					type: "FILL_COMPLETE",
+					tabId: 90,
+					fillRunId: "overlay-fill-88",
+					frameId: 0,
+					filledCount: 1,
+					totalCount: 2,
+					missingFields: [overlayMissingField],
+					summary: makeSummary({
+						frameId: 0,
+						url: "https://jobs.ashbyhq.com/acme/embed",
+						atsPlatform: "ashby",
+						company: "Ashby",
+						role: "Application",
+						jobKey: "",
+						jobDescription: "",
+						fieldCount: 2,
+						requiredCount: 2,
+						hasCaptcha: false,
+						hasLoginWall: false,
+						gateSeverity: "none",
+						gateReasons: [],
+						fields: [overlayFilledField, overlayMissingField],
+					}),
+					cancelled: false,
+					hasCaptcha: false,
+					hasLoginWall: false,
+					blockedByGate: false,
+					canUndo: true,
+					undoableFieldCount: 1,
+				},
+				{
+					tab: { id: 90, url: "https://careers.acme.com/jobs/900" } as chrome.tabs.Tab,
+					frameId: 88,
+				},
+			);
+
+			expect(
+				(session.store[ELECTED_FRAMES_KEY] as Record<string, { frameId: number }>)["90"]?.frameId,
+			).toBe(88);
+			expect(badgeUpdates.at(-1)).toEqual({ tabId: 90, text: "1" });
+			const overlayBroadcast = runtimeMessages.find(
+				(m) =>
+					m.type === "SYNC_ELECTED_FRAME" &&
+					m.tabId === 90 &&
+					(m.summary as { frameId?: number })?.frameId === 88,
+			);
+			expect(overlayBroadcast).toBeDefined();
+			expect(overlayBroadcast).toMatchObject({
+				type: "SYNC_ELECTED_FRAME",
+				tabId: 90,
+				canUndo: true,
+				undoableFieldCount: 1,
+				topFrameGate: {
+					hasCaptcha: true,
+					hasLoginWall: false,
+					gateSeverity: "blocking",
+					gateReasons: ["recaptcha"],
+				},
+				summary: {
+					frameId: 88,
+					company: "Acme Corp",
+					role: "Principal Engineer",
+					jobKey: "acme:900",
+					jobDescription: "Lead core platform architecture.",
+					hasCaptcha: true,
+					gateSeverity: "blocking",
+				},
+			});
+			expect(
+				sentTabMessages.some(
+					(m) => m.tabId === 90 && m.opts?.frameId === 88 && m.msg.type === "SYNC_TAB_GATE_STATE",
+				),
+			).toBe(true);
+
+			// 6. Closed side panel (chrome.runtime.sendMessage rejects) fails silently without breaking promotion
+			const mockChrome = (globalThis as { chrome?: { runtime?: { sendMessage?: unknown } } })
+				.chrome;
+			if (mockChrome?.runtime) {
+				mockChrome.runtime.sendMessage = async () => {
+					throw new Error("Could not establish connection. Receiving end does not exist.");
+				};
+			}
+			await dispatch(
+				{
+					type: "SCAN_RESULT",
+					summary: makeSummary({
+						frameId: 0,
+						url: "https://jobs.lever.co/acme/embed",
+						atsPlatform: "lever",
+						company: "Lever",
+						role: "Application",
+						fieldCount: 5,
+						requiredCount: 5,
+						fields: [
+							{ ...topSearchField, fieldId: "f-99-1", frameId: 0, required: true, filled: false },
+						],
+					}),
+				},
+				{
+					tab: { id: 90, url: "https://careers.acme.com/jobs/900" } as chrome.tabs.Tab,
+					frameId: 99,
+				},
+			);
+			expect(
+				(session.store[ELECTED_FRAMES_KEY] as Record<string, { frameId: number }>)["90"]?.frameId,
+			).toBe(99);
+		} finally {
+			(globalThis as { chrome?: unknown }).chrome = prevChrome;
+		}
 	});
 
 	test("handleScanTab runs allFrames injection at most once per navigation on repeated zero-field scans and resets on navigation or tab removal", async () => {
