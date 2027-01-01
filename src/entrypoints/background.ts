@@ -303,18 +303,54 @@ function sanitizeCategoryOverrides(
 	return Object.keys(cleaned).length > 0 ? cleaned : null;
 }
 
-async function getTabCategoryOverridesMap(): Promise<Record<string, TabCategoryOverrideRecord>> {
+function extractSessionRecord<T>(raw: unknown): Record<string, T> {
+	return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, T>) : {};
+}
+
+async function readSessionRecord<T>(key: string): Promise<Record<string, T>> {
 	if (typeof chrome === "undefined" || !chrome.storage?.session) return {};
+	const data = await chrome.storage.session.get(key);
+	return extractSessionRecord<T>(data[key]);
+}
+
+async function flushSessionUpdates(
+	sessionUpdates: Record<string, unknown>,
+	hasSessionStorage = true,
+): Promise<void> {
+	if (!hasSessionStorage || Object.keys(sessionUpdates).length === 0) return;
 	try {
-		const data = await chrome.storage.session.get(TAB_CATEGORY_OVERRIDES_KEY);
-		const raw = data[TAB_CATEGORY_OVERRIDES_KEY];
-		if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-			return raw as Record<string, TabCategoryOverrideRecord>;
-		}
+		await chrome.storage.session.set(sessionUpdates);
+	} catch {
+		// Fall back cleanly when chrome.storage.session write fails.
+	}
+}
+
+function resolveProfileVariant(
+	profile: Awaited<ReturnType<typeof localStore.getProfile>>,
+	variantId?: string | null,
+) {
+	const targetId = variantId ?? profile.activeVariantId;
+	return profile.variants.find((v) => v.id === targetId) ?? profile.variants[0] ?? null;
+}
+
+function toAggregatorResumeVariant(profile: Awaited<ReturnType<typeof localStore.getProfile>>) {
+	const activeVariant = resolveProfileVariant(profile);
+	return activeVariant
+		? {
+				rawText: activeVariant.rawText,
+				skills: activeVariant.skills,
+				summary: activeVariant.summary,
+			}
+		: null;
+}
+
+async function getTabCategoryOverridesMap(): Promise<Record<string, TabCategoryOverrideRecord>> {
+	try {
+		return await readSessionRecord<TabCategoryOverrideRecord>(TAB_CATEGORY_OVERRIDES_KEY);
 	} catch {
 		// Fall back cleanly when chrome.storage.session is unavailable or throws.
+		return {};
 	}
-	return {};
 }
 
 export { isSameApplicationUrl };
@@ -349,8 +385,10 @@ async function getTabBroadcastFrameIds(tabId: number): Promise<number[]> {
 	try {
 		const data = await chrome.storage.session.get([FRAME_REGISTRY_KEY, ELECTED_FRAMES_KEY]);
 		const tabKey = String(tabId);
-		const registryMap = extractFrameRegistryMap(data[FRAME_REGISTRY_KEY]);
-		const electedMap = extractElectedFramesMap(data[ELECTED_FRAMES_KEY]);
+		const registryMap = extractSessionRecord<Record<string, RegisteredFrameRecord>>(
+			data[FRAME_REGISTRY_KEY],
+		);
+		const electedMap = extractSessionRecord<ElectedFrameRecord>(data[ELECTED_FRAMES_KEY]);
 		const registeredFrameIds = extractRegisteredFrameIdsFromMap(registryMap, tabKey);
 		const electedFrameId = electedMap[tabKey]?.frameId ?? 0;
 		return Array.from(new Set<number>([...registeredFrameIds, electedFrameId, 0]));
@@ -480,13 +518,7 @@ if (typeof chrome !== "undefined") {
 configureSidePanelBehavior();
 
 async function getElectedFramesMap(): Promise<Record<string, ElectedFrameRecord>> {
-	if (!chrome.storage?.session) return {};
-	const data = await chrome.storage.session.get(ELECTED_FRAMES_KEY);
-	const raw = data[ELECTED_FRAMES_KEY];
-	if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-		return raw as Record<string, ElectedFrameRecord>;
-	}
-	return {};
+	return readSessionRecord<ElectedFrameRecord>(ELECTED_FRAMES_KEY);
 }
 
 type ElectedFrameRecordBase = Pick<
@@ -687,13 +719,7 @@ async function setElectedFrame(
 async function getFrameRegistryMap(): Promise<
 	Record<string, Record<string, RegisteredFrameRecord>>
 > {
-	if (!chrome.storage?.session) return {};
-	const data = await chrome.storage.session.get(FRAME_REGISTRY_KEY);
-	const raw = data[FRAME_REGISTRY_KEY];
-	if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-		return raw as Record<string, Record<string, RegisteredFrameRecord>>;
-	}
-	return {};
+	return readSessionRecord<Record<string, RegisteredFrameRecord>>(FRAME_REGISTRY_KEY);
 }
 
 async function registerTabFrame(
@@ -718,12 +744,7 @@ async function registerTabFrame(
 }
 
 async function getRegisteredFrameIds(tabId: number): Promise<number[]> {
-	const map = await getFrameRegistryMap();
-	const entries = map[String(tabId)];
-	if (!entries) return [];
-	return Object.values(entries)
-		.map((entry) => entry.frameId)
-		.filter((id): id is number => typeof id === "number");
+	return extractRegisteredFrameIdsFromMap(await getFrameRegistryMap(), String(tabId));
 }
 
 async function removeRegisteredFrame(tabId: number, frameId: number): Promise<void> {
@@ -748,40 +769,14 @@ async function clearElectedFrame(tabId: number): Promise<void> {
 	}
 }
 
-function extractElectedFramesMap(raw: unknown): Record<string, ElectedFrameRecord> {
-	if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-		return raw as Record<string, ElectedFrameRecord>;
-	}
-	return {};
-}
-
-function extractFrameRegistryMap(
-	raw: unknown,
-): Record<string, Record<string, RegisteredFrameRecord>> {
-	if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-		return raw as Record<string, Record<string, RegisteredFrameRecord>>;
-	}
-	return {};
-}
-
 function extractLastKnownTabUrlsMap(raw: unknown): Record<string, string> {
-	if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-		const result: Record<string, string> = {};
-		for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-			if (typeof value === "string") {
-				result[key] = value;
-			}
+	const result: Record<string, string> = {};
+	for (const [key, value] of Object.entries(extractSessionRecord<unknown>(raw))) {
+		if (typeof value === "string") {
+			result[key] = value;
 		}
-		return result;
 	}
-	return {};
-}
-
-function extractTabCategoryOverridesMap(raw: unknown): Record<string, TabCategoryOverrideRecord> {
-	if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-		return raw as Record<string, TabCategoryOverrideRecord>;
-	}
-	return {};
+	return result;
 }
 
 function extractRegisteredFrameIdsFromMap(
@@ -943,14 +938,18 @@ interface TabLifecycleSessionSnapshot {
 	overridesMap: Record<string, TabCategoryOverrideRecord>;
 }
 
+function emptyTabLifecycleSessionSnapshot(): TabLifecycleSessionSnapshot {
+	return {
+		lastKnownMap: {},
+		electedMap: {},
+		registryMap: {},
+		overridesMap: {},
+	};
+}
+
 async function readTabLifecycleSessionSnapshot(): Promise<TabLifecycleSessionSnapshot> {
 	if (typeof chrome === "undefined" || !chrome.storage?.session) {
-		return {
-			lastKnownMap: {},
-			electedMap: {},
-			registryMap: {},
-			overridesMap: {},
-		};
+		return emptyTabLifecycleSessionSnapshot();
 	}
 	try {
 		const data = await chrome.storage.session.get([
@@ -961,17 +960,16 @@ async function readTabLifecycleSessionSnapshot(): Promise<TabLifecycleSessionSna
 		]);
 		return {
 			lastKnownMap: extractLastKnownTabUrlsMap(data[LAST_KNOWN_TAB_URLS_KEY]),
-			electedMap: extractElectedFramesMap(data[ELECTED_FRAMES_KEY]),
-			registryMap: extractFrameRegistryMap(data[FRAME_REGISTRY_KEY]),
-			overridesMap: extractTabCategoryOverridesMap(data[TAB_CATEGORY_OVERRIDES_KEY]),
+			electedMap: extractSessionRecord<ElectedFrameRecord>(data[ELECTED_FRAMES_KEY]),
+			registryMap: extractSessionRecord<Record<string, RegisteredFrameRecord>>(
+				data[FRAME_REGISTRY_KEY],
+			),
+			overridesMap: extractSessionRecord<TabCategoryOverrideRecord>(
+				data[TAB_CATEGORY_OVERRIDES_KEY],
+			),
 		};
 	} catch {
-		return {
-			lastKnownMap: {},
-			electedMap: {},
-			registryMap: {},
-			overridesMap: {},
-		};
+		return emptyTabLifecycleSessionSnapshot();
 	}
 }
 
@@ -1032,13 +1030,7 @@ async function persistTabNavigationSessionCleanup({
 		shouldSyncClearedCategoryOverrides = true;
 	}
 
-	if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
-		try {
-			await chrome.storage.session.set(sessionUpdates);
-		} catch {
-			// Ignore session storage write failures during tab navigation cleanup.
-		}
-	}
+	await flushSessionUpdates(sessionUpdates, hasSessionStorage);
 
 	return {
 		registeredFrameIds,
@@ -1142,13 +1134,7 @@ export async function handleTabUpdatedEvent(
 				});
 			}
 
-			if (hasSessionStorage && Object.keys(sessionUpdates).length > 0) {
-				try {
-					await chrome.storage.session.set(sessionUpdates);
-				} catch {
-					// Ignore session storage write failures on hash-only URL update.
-				}
-			}
+			await flushSessionUpdates(sessionUpdates, hasSessionStorage);
 			return null;
 		});
 
@@ -1183,29 +1169,19 @@ export async function handleTabRemovedEvent(tabId: number): Promise<void> {
 		const snapshot = await readTabLifecycleSessionSnapshot();
 		const tabKey = String(tabId);
 		const sessionUpdates: Record<string, unknown> = {};
-		if (tabKey in snapshot.lastKnownMap) {
-			delete snapshot.lastKnownMap[tabKey];
-			sessionUpdates[LAST_KNOWN_TAB_URLS_KEY] = snapshot.lastKnownMap;
-		}
-		if (tabKey in snapshot.electedMap) {
-			delete snapshot.electedMap[tabKey];
-			sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
-		}
-		if (tabKey in snapshot.registryMap) {
-			delete snapshot.registryMap[tabKey];
-			sessionUpdates[FRAME_REGISTRY_KEY] = snapshot.registryMap;
-		}
-		if (tabKey in snapshot.overridesMap) {
-			delete snapshot.overridesMap[tabKey];
-			sessionUpdates[TAB_CATEGORY_OVERRIDES_KEY] = snapshot.overridesMap;
-		}
-		if (Object.keys(sessionUpdates).length > 0) {
-			try {
-				await chrome.storage.session.set(sessionUpdates);
-			} catch {
-				// Ignore session storage write failures on tab cleanup.
+		const maps: Array<[string, Record<string, unknown>]> = [
+			[LAST_KNOWN_TAB_URLS_KEY, snapshot.lastKnownMap],
+			[ELECTED_FRAMES_KEY, snapshot.electedMap],
+			[FRAME_REGISTRY_KEY, snapshot.registryMap],
+			[TAB_CATEGORY_OVERRIDES_KEY, snapshot.overridesMap],
+		];
+		for (const [key, map] of maps) {
+			if (tabKey in map) {
+				delete map[tabKey];
+				sessionUpdates[key] = map;
 			}
 		}
+		await flushSessionUpdates(sessionUpdates);
 	});
 	await badgeCoordinator.clearTab(tabId);
 	await queueOrchestrator.handleTabRemoved(tabId);
@@ -1524,9 +1500,7 @@ async function forwardToElectedFrame(message: ForwardableMessage): Promise<unkno
 
 async function handleGetResumeFile(message: GetResumeFileMessage): Promise<ResumeFileResponse> {
 	const profile = await localStore.getProfile();
-	const targetVariantId = message.variantId ?? profile.activeVariantId;
-	const variant =
-		profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
+	const variant = resolveProfileVariant(profile, message.variantId);
 
 	const isCoverLetter = message.kind === "cover_letter";
 	const targetBlobKey = isCoverLetter ? variant?.coverLetterBlobKey : variant?.blobKey;
@@ -1574,9 +1548,7 @@ async function handleGetResumeFile(message: GetResumeFileMessage): Promise<Resum
 
 export async function handleAttachVaultResume(message: AttachVaultResumeMessage): Promise<unknown> {
 	const profile = await localStore.getProfile();
-	const targetVariantId = message.variantId ?? profile.activeVariantId;
-	const variant =
-		profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
+	const variant = resolveProfileVariant(profile, message.variantId);
 
 	const isCoverLetter = message.kind === "cover_letter";
 	const targetBlobKey = isCoverLetter ? variant?.coverLetterBlobKey : variant?.blobKey;
@@ -2167,8 +2139,7 @@ export async function handleAskAiDraft(message: AskAiDraftMessage): Promise<{
 			localStore.getSettings(),
 			localStore.getProfile(),
 		]);
-		const activeVariant =
-			profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0] ?? null;
+		const activeVariant = resolveProfileVariant(profile);
 		const jobContext = [message.company, message.jobTitle, message.jobDescriptionSnippet]
 			.filter(Boolean)
 			.join(" — ");
@@ -2214,9 +2185,7 @@ export async function handleAskAiCoverLetter(message: AskAiCoverLetterMessage): 
 			localStore.getSettings(),
 			localStore.getProfile(),
 		]);
-		const targetVariantId = message.variantId ?? profile.activeVariantId;
-		const activeVariant =
-			profile.variants.find((v) => v.id === targetVariantId) ?? profile.variants[0] ?? null;
+		const activeVariant = resolveProfileVariant(profile, message.variantId);
 		const messages = buildCoverLetterMessages({
 			company: message.company,
 			role: message.role,
@@ -2272,15 +2241,7 @@ export async function handleAggregatorRefresh(force = false) {
 		localStore.getAggregatorCache(),
 		localStore.getProfile(),
 	]);
-	const activeVariant =
-		profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0] ?? null;
-	const resumeVariant = activeVariant
-		? {
-				rawText: activeVariant.rawText,
-				skills: activeVariant.skills,
-				summary: activeVariant.summary,
-			}
-		: null;
+	const resumeVariant = toAggregatorResumeVariant(profile);
 	const result = await runAggregatorRefresh({
 		config,
 		cache,
@@ -2304,15 +2265,7 @@ export async function handleAggregatorRescore(force = false) {
 		localStore.getAggregatorCache(),
 		localStore.getProfile(),
 	]);
-	const activeVariant =
-		profile.variants.find((v) => v.id === profile.activeVariantId) ?? profile.variants[0] ?? null;
-	const resumeVariant = activeVariant
-		? {
-				rawText: activeVariant.rawText,
-				skills: activeVariant.skills,
-				summary: activeVariant.summary,
-			}
-		: null;
+	const resumeVariant = toAggregatorResumeVariant(profile);
 	const result = rescoreCachedJobs(cache, resumeVariant, { force });
 	if (result.rescored) {
 		await localStore.setAggregatorCache(result.cache);
