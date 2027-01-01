@@ -55,6 +55,7 @@ import {
 import type {
 	FillCompleteMessage,
 	PipoMessage,
+	SyncElectedFrameMessage,
 	SyncTabGateStateMessage,
 } from "../../core/messaging/protocol";
 import {
@@ -115,17 +116,8 @@ export function mergePushedScanResult(params: {
 	senderTabId?: number;
 	senderFrameId?: number;
 	topFrameGate?: GateState | null;
-	allowChildPromotion?: boolean;
 }): FrameScanSummary | null {
-	const {
-		currentScan,
-		activeTabId,
-		incoming,
-		senderTabId,
-		senderFrameId,
-		topFrameGate,
-		allowChildPromotion,
-	} = params;
+	const { currentScan, activeTabId, incoming, senderTabId, senderFrameId, topFrameGate } = params;
 
 	if (typeof senderTabId === "number" && activeTabId !== null && senderTabId !== activeTabId) {
 		return null;
@@ -133,18 +125,7 @@ export function mergePushedScanResult(params: {
 
 	const resolvedFrameId = typeof senderFrameId === "number" ? senderFrameId : incoming.frameId;
 
-	const isPromotingChildOverTopFrame =
-		currentScan !== null &&
-		currentScan.frameId === 0 &&
-		resolvedFrameId !== 0 &&
-		incoming.fieldCount > 0 &&
-		(currentScan.fieldCount === 0 || Boolean(allowChildPromotion));
-
-	if (
-		currentScan !== null &&
-		currentScan.frameId !== resolvedFrameId &&
-		!isPromotingChildOverTopFrame
-	) {
+	if (currentScan !== null && currentScan.frameId !== resolvedFrameId) {
 		return null;
 	}
 
@@ -163,19 +144,9 @@ export function mergePushedScanResult(params: {
 			: incoming.role;
 	const jobKey = incoming.jobKey || currentScan?.jobKey || "";
 	const jobDescription = incoming.jobDescription || currentScan?.jobDescription || "";
-	const effectiveTopFrameGate =
-		topFrameGate ??
-		(isPromotingChildOverTopFrame && currentScan
-			? {
-					hasCaptcha: Boolean(currentScan.hasCaptcha),
-					hasLoginWall: Boolean(currentScan.hasLoginWall),
-					gateSeverity: resolveEffectiveGateSeverity(currentScan),
-					gateReasons: [...(currentScan.gateReasons ?? [])],
-				}
-			: null);
 	const mergedGate =
 		resolvedFrameId !== 0
-			? mergeGateStates(incoming, effectiveTopFrameGate)
+			? mergeGateStates(incoming, topFrameGate)
 			: {
 					hasCaptcha: incoming.hasCaptcha,
 					hasLoginWall: incoming.hasLoginWall,
@@ -195,6 +166,61 @@ export function mergePushedScanResult(params: {
 		gateSeverity: mergedGate.gateSeverity,
 		gateReasons: mergedGate.gateReasons,
 		fields: stampedFields,
+	};
+}
+
+export function applySyncedElectedFrame(params: {
+	activeTabId: number | null;
+	message: SyncElectedFrameMessage;
+}): { nextScan: FrameScanSummary; topFrameGate: GateState | null } | null {
+	const { activeTabId, message } = params;
+	if (typeof message.tabId !== "number" || activeTabId === null || message.tabId !== activeTabId) {
+		return null;
+	}
+
+	const resolvedFrameId = message.summary.frameId;
+	const stampedFields = message.summary.fields.map((field) => ({
+		...field,
+		frameId: resolvedFrameId,
+	}));
+
+	const topFrameGate: GateState | null = message.topFrameGate
+		? {
+				hasCaptcha: Boolean(message.topFrameGate.hasCaptcha),
+				hasLoginWall: Boolean(message.topFrameGate.hasLoginWall),
+				gateSeverity: resolveEffectiveGateSeverity(message.topFrameGate),
+				gateReasons: [...(message.topFrameGate.gateReasons ?? [])],
+			}
+		: resolvedFrameId === 0
+			? {
+					hasCaptcha: Boolean(message.summary.hasCaptcha),
+					hasLoginWall: Boolean(message.summary.hasLoginWall),
+					gateSeverity: resolveEffectiveGateSeverity(message.summary),
+					gateReasons: [...(message.summary.gateReasons ?? [])],
+				}
+			: null;
+
+	const mergedGate =
+		resolvedFrameId !== 0 && topFrameGate
+			? mergeGateStates(message.summary, topFrameGate)
+			: {
+					hasCaptcha: Boolean(message.summary.hasCaptcha),
+					hasLoginWall: Boolean(message.summary.hasLoginWall),
+					gateSeverity: resolveEffectiveGateSeverity(message.summary),
+					gateReasons: [...(message.summary.gateReasons ?? [])],
+				};
+
+	return {
+		topFrameGate,
+		nextScan: {
+			...message.summary,
+			frameId: resolvedFrameId,
+			hasCaptcha: mergedGate.hasCaptcha,
+			hasLoginWall: mergedGate.hasLoginWall,
+			gateSeverity: mergedGate.gateSeverity,
+			gateReasons: mergedGate.gateReasons,
+			fields: stampedFields,
+		},
 	};
 }
 
@@ -480,24 +506,8 @@ export function SidePanelApp() {
 				typeof resolvedFrameId === "number" &&
 				fillingFrameIdRef.current !== null &&
 				fillingFrameIdRef.current === resolvedFrameId;
-			const hasOtherActiveChildFill =
-				fillingFrameIdRef.current !== null &&
-				fillingFrameIdRef.current !== 0 &&
-				fillingFrameIdRef.current !== resolvedFrameId;
-			const hasIncomingChildFields =
-				(message.summary?.fieldCount ?? 0) > 0 ||
-				message.totalCount > 0 ||
-				message.filledCount > 0 ||
-				message.missingFields.length > 0;
-			const isPromotableChildFrame =
-				previousScan !== null &&
-				previousScan.frameId === 0 &&
-				typeof resolvedFrameId === "number" &&
-				resolvedFrameId !== 0 &&
-				!hasOtherActiveChildFill &&
-				(matchesFillingFrame || hasIncomingChildFields);
 
-			if (!isFrameMatch && !isPromotableChildFrame && !matchesFillingFrame) {
+			if (!isFrameMatch && !matchesFillingFrame) {
 				return;
 			}
 
@@ -510,33 +520,17 @@ export function SidePanelApp() {
 			fillingFrameIdRef.current = null;
 			setFilling(false);
 
-			const isCancelledOrErroredChildFill =
-				!isFrameMatch && (message.cancelled || Boolean(message.error));
-
-			if (typeof message.canUndo === "boolean") {
-				setCanUndo(message.canUndo);
-				if (!message.canUndo) {
-					setUndoableFieldCount(0);
-				}
-			}
-			if (typeof message.undoableFieldCount === "number") {
-				setUndoableFieldCount(message.undoableFieldCount);
-			}
-			if (!isCancelledOrErroredChildFill) {
-				if (message.summary) {
-					if (
-						previousScan?.frameId === 0 &&
-						typeof resolvedFrameId === "number" &&
-						resolvedFrameId !== 0 &&
-						topFrameGateRef.current === null
-					) {
-						topFrameGateRef.current = {
-							hasCaptcha: Boolean(previousScan.hasCaptcha),
-							hasLoginWall: Boolean(previousScan.hasLoginWall),
-							gateSeverity: resolveEffectiveGateSeverity(previousScan),
-							gateReasons: [...(previousScan.gateReasons ?? [])],
-						};
+			if (isFrameMatch) {
+				if (typeof message.canUndo === "boolean") {
+					setCanUndo(message.canUndo);
+					if (!message.canUndo) {
+						setUndoableFieldCount(0);
 					}
+				}
+				if (typeof message.undoableFieldCount === "number") {
+					setUndoableFieldCount(message.undoableFieldCount);
+				}
+				if (message.summary) {
 					const merged = mergePushedScanResult({
 						currentScan: previousScan,
 						activeTabId: activeTabIdRef.current,
@@ -544,7 +538,6 @@ export function SidePanelApp() {
 						senderTabId,
 						senderFrameId: resolvedFrameId,
 						topFrameGate: topFrameGateRef.current,
-						allowChildPromotion: isPromotableChildFrame,
 					});
 					if (merged) {
 						if (merged.frameId === 0) {
@@ -758,7 +751,8 @@ export function SidePanelApp() {
 				message.type === "SCAN_RESULT" ||
 				message.type === "FILL_PROGRESS" ||
 				message.type === "FILL_COMPLETE" ||
-				message.type === "SYNC_TAB_GATE_STATE"
+				message.type === "SYNC_TAB_GATE_STATE" ||
+				message.type === "SYNC_ELECTED_FRAME"
 			) {
 				const messageTabId = sender?.tab?.id ?? message.tabId;
 				if (
@@ -770,7 +764,30 @@ export function SidePanelApp() {
 				}
 			}
 
-			if (message.type === "SCAN_RESULT") {
+			if (message.type === "SYNC_ELECTED_FRAME") {
+				if (sender?.tab) return;
+				const synced = applySyncedElectedFrame({
+					activeTabId: activeTabIdRef.current,
+					message,
+				});
+				if (!synced) return;
+				topFrameGateRef.current = synced.topFrameGate;
+				updateScan(synced.nextScan);
+				setMissingFields(synced.nextScan.fields.filter(isMissingRequiredField));
+				if (typeof message.canUndo === "boolean") {
+					setCanUndo(message.canUndo);
+					if (!message.canUndo) {
+						setUndoableFieldCount(0);
+					}
+				}
+				if (typeof message.undoableFieldCount === "number") {
+					setUndoableFieldCount(message.undoableFieldCount);
+				}
+				if (message.editedFieldId) {
+					setLastEditedFieldId(message.editedFieldId);
+					setLastEditedTick((t) => t + 1);
+				}
+			} else if (message.type === "SCAN_RESULT") {
 				const previousScan = scanRef.current;
 				const merged = mergePushedScanResult({
 					currentScan: previousScan,
@@ -787,13 +804,6 @@ export function SidePanelApp() {
 						hasLoginWall: Boolean(merged.hasLoginWall),
 						gateSeverity: resolveEffectiveGateSeverity(merged),
 						gateReasons: [...(merged.gateReasons ?? [])],
-					};
-				} else if (previousScan?.frameId === 0 && topFrameGateRef.current === null) {
-					topFrameGateRef.current = {
-						hasCaptcha: Boolean(previousScan.hasCaptcha),
-						hasLoginWall: Boolean(previousScan.hasLoginWall),
-						gateSeverity: resolveEffectiveGateSeverity(previousScan),
-						gateReasons: [...(previousScan.gateReasons ?? [])],
 					};
 				}
 				updateScan(merged);

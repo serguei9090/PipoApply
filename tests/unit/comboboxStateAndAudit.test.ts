@@ -1405,7 +1405,7 @@ describe("shared ARIA 1.1 composite combobox descriptor and accessor", () => {
 								id="job_application_location"
 								name="job_application[location]"
 								data-automation-id="locationCombo"
-								aria-label="Preferred Location"
+								aria-label="Current Location"
 								placeholder="Search city..."
 								type="text"
 								required
@@ -1431,7 +1431,7 @@ describe("shared ARIA 1.1 composite combobox descriptor and accessor", () => {
 		expect(field.id).toBe("job_application_location");
 		expect(field.name).toBe("job_application[location]");
 		expect(field.automationId).toBe("locationCombo");
-		expect(field.ariaLabel).toBe("Preferred Location");
+		expect(field.ariaLabel).toBe("Current Location");
 		expect(field.placeholder).toBe("Search city...");
 		expect(field.required).toBe(true);
 		expect(field.options).toEqual(["Boston, MA", "Austin, TX"]);
@@ -2118,5 +2118,159 @@ describe("verified option code return and post-fill audit for coded comboboxes",
 		} finally {
 			await win.close();
 		}
+	});
+});
+
+describe("combobox preferFirstMatch canonical location gating", () => {
+	test("does not enable preferFirstMatch on non-canonical office or work-arrangement location comboboxes", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<form id="application_form">
+					<div class="field">
+						<label for="office-loc">Preferred office location</label>
+						<div class="select__container">
+							<input id="office-loc" name="location" role="combobox" aria-controls="office-lb" type="text" />
+							<div id="office-lb" role="listbox">
+								<div role="option" id="office-opt-1">New York - Downtown Office</div>
+								<div role="option" id="office-opt-2">New York - Midtown Office</div>
+							</div>
+						</div>
+					</div>
+					<div class="field">
+						<label for="arrangement-loc">Work location (Remote / Hybrid / Onsite)</label>
+						<div class="select__container">
+							<input id="arrangement-loc" role="combobox" aria-controls="arrangement-lb" type="text" />
+							<div id="arrangement-lb" role="listbox">
+								<div role="option" id="arr-opt-1">Hybrid - East</div>
+								<div role="option" id="arr-opt-2">Hybrid - West</div>
+							</div>
+						</div>
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const officeInput = doc.getElementById("office-loc") as HTMLInputElement;
+		const arrangementInput = doc.getElementById("arrangement-loc") as HTMLInputElement;
+
+		for (const optId of ["office-opt-1", "office-opt-2"]) {
+			doc.getElementById(optId)?.addEventListener("click", (e) => {
+				officeInput.value = (e.currentTarget as HTMLElement).textContent?.trim() ?? "";
+			});
+		}
+		for (const optId of ["arr-opt-1", "arr-opt-2"]) {
+			doc.getElementById(optId)?.addEventListener("click", (e) => {
+				arrangementInput.value = (e.currentTarget as HTMLElement).textContent?.trim() ?? "";
+			});
+		}
+
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				city: "Austin",
+				state: "TX",
+				country: "United States",
+			},
+			experience: [
+				{
+					id: "exp-1",
+					company: "Past Co",
+					title: "Engineer",
+					location: "Seattle, WA",
+					startDate: "2022-01",
+					endDate: "2024-01",
+					current: false,
+					summary: "",
+				},
+			],
+		});
+
+		const dictionary: DictionaryEntry[] = [
+			{
+				id: "dict-office",
+				normalizedLabel: "preferred office location",
+				keywords: ["preferred", "office", "location"],
+				answerValue: "New York",
+				fieldType: "combobox",
+				createdAt: "2026-01-01T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "dict-arrangement",
+				normalizedLabel: "work location remote hybrid onsite",
+				keywords: ["work", "location", "remote", "hybrid", "onsite"],
+				answerValue: "Hybrid",
+				fieldType: "combobox",
+				createdAt: "2026-01-01T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+
+		const result = await fillForm(doc, GREENHOUSE_URL, {
+			profile,
+			dictionary,
+			delayRangeMs: [0, 0],
+			comboboxTimeoutMs: 60,
+		});
+
+		const officeOutcome = result.outcomes.find((o) =>
+			o.label.includes("Preferred office location"),
+		);
+		const arrangementOutcome = result.outcomes.find((o) =>
+			o.label.includes("Work location (Remote / Hybrid / Onsite)"),
+		);
+
+		expect(officeOutcome?.status).toBe("needs_manual");
+		expect(officeInput.value).toBe("");
+		expect(arrangementOutcome?.status).toBe("needs_manual");
+		expect(arrangementInput.value).toBe("");
+		await win.close();
+	});
+
+	test("keeps preferFirstMatch enabled for verified canonical location comboboxes", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		win.document.write(`
+			<html><body>
+				<form id="application_form">
+					<div class="field">
+						<label for="personal-loc">Location</label>
+						<div class="select__container">
+							<input id="personal-loc" name="location" role="combobox" aria-controls="personal-lb" type="text" />
+							<div id="personal-lb" role="listbox">
+								<div role="option" id="loc-opt-1">Springfield, Illinois</div>
+								<div role="option" id="loc-opt-2">Springfield, Missouri</div>
+							</div>
+						</div>
+					</div>
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		const locInput = doc.getElementById("personal-loc") as HTMLInputElement;
+		const locLb = doc.getElementById("personal-lb") as HTMLElement;
+
+		for (const optId of ["loc-opt-1", "loc-opt-2"]) {
+			doc.getElementById(optId)?.addEventListener("click", (e) => {
+				locInput.value = (e.currentTarget as HTMLElement).textContent?.trim() ?? "";
+				locLb.style.display = "none";
+			});
+		}
+
+		const profile = CandidateProfileSchema.parse({
+			personal: {
+				city: "Springfield",
+			},
+		});
+
+		const result = await fillForm(doc, GREENHOUSE_URL, {
+			profile,
+			delayRangeMs: [0, 0],
+			comboboxTimeoutMs: 60,
+		});
+
+		const locOutcome = result.outcomes.find((o) => o.label === "Location");
+		expect(locOutcome?.status).toBe("filled");
+		expect(locInput.value).toBe("Springfield, Illinois");
+		await win.close();
 	});
 });

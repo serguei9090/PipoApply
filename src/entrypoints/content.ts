@@ -198,6 +198,41 @@ function resolveClickedRadioInput(target: HTMLElement): HTMLInputElement | null 
 	return null;
 }
 
+function isEligibleAriaCheckbox(el: Element | null): el is HTMLElement {
+	if (!(el instanceof HTMLElement)) return false;
+	if (el.getAttribute("role")?.toLowerCase() !== "checkbox") return false;
+	if (el instanceof HTMLInputElement && el.type.toLowerCase() === "checkbox") return false;
+	if (el.getAttribute("aria-disabled")?.toLowerCase() === "true") return false;
+	if ("disabled" in el && Boolean((el as HTMLButtonElement).disabled)) return false;
+	if (el.querySelector('input[type="checkbox"]')) return false;
+	return true;
+}
+
+function resolveAriaCheckboxTarget(target: HTMLElement): HTMLElement | null {
+	const direct = target.closest<HTMLElement>('[role="checkbox"]');
+	if (direct) {
+		return isEligibleAriaCheckbox(direct) ? direct : null;
+	}
+	const label = target.closest("label");
+	if (label) {
+		const interactive = target.closest("input, textarea, select, button, a[href]");
+		if (interactive && label.contains(interactive)) {
+			return null;
+		}
+		if (label.htmlFor) {
+			const control = findElementByIdInRoot(label, label.htmlFor, document);
+			if (control) {
+				return isEligibleAriaCheckbox(control) ? control : null;
+			}
+		}
+		const nested = label.querySelector<HTMLElement>('[role="checkbox"]');
+		if (nested) {
+			return isEligibleAriaCheckbox(nested) ? nested : null;
+		}
+	}
+	return null;
+}
+
 function focusElementBySelector(selector?: string): boolean {
 	if (!selector) return false;
 	try {
@@ -1390,8 +1425,24 @@ export function initContentScript(): void {
 							clearFieldHighlightForElement(clickedRadio);
 							const field = findFieldForElement(clickedRadio);
 							if (field) trackUserFieldEdit(field, clickedRadio, true);
+						} else {
+							const ariaCheckbox = resolveAriaCheckboxTarget(eventTarget);
+							if (ariaCheckbox) {
+								stepContinuation.pause();
+								clearFieldHighlightForElement(ariaCheckbox);
+								const field = findFieldForElement(ariaCheckbox);
+								if (field) trackUserFieldEdit(field, ariaCheckbox, true);
+							}
 						}
 					}
+				}
+			} else if (event.type === "keydown" && eventTarget instanceof HTMLElement) {
+				const ariaCheckbox = resolveAriaCheckboxTarget(eventTarget);
+				if (ariaCheckbox) {
+					stepContinuation.pause();
+					clearFieldHighlightForElement(ariaCheckbox);
+					const field = findFieldForElement(ariaCheckbox);
+					if (field) trackUserFieldEdit(field, ariaCheckbox, true);
 				}
 			}
 		}
@@ -1481,10 +1532,26 @@ export function initContentScript(): void {
 		true,
 	);
 
+	const handleKeyDown = (event: KeyboardEvent) => {
+		if (isFilling || !event.isTrusted || event.repeat) return;
+		if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+		const isToggleKey =
+			event.key === " " ||
+			event.key === "Spacebar" ||
+			event.key === "Enter" ||
+			event.code === "Space";
+		if (!isToggleKey) return;
+		const eventTarget = getEventTarget(event);
+		if (!(eventTarget instanceof HTMLElement)) return;
+		if (!resolveAriaCheckboxTarget(eventTarget)) return;
+		schedulePushScan(event);
+	};
+
 	// Keep the Side Panel's field list in sync as the user types or picks answers.
 	document.addEventListener("input", schedulePushScan, true);
 	document.addEventListener("change", schedulePushScan, true);
 	document.addEventListener("click", schedulePushScan, true);
+	document.addEventListener("keydown", handleKeyDown, true);
 
 	// Non-blocking submit capture: auto-save eligible custom answers without delaying native submission.
 	document.addEventListener(

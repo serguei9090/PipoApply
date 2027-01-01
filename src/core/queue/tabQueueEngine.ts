@@ -92,6 +92,10 @@ export interface QueueRetryItemResult {
 	outcome: QueueRetryOutcome;
 }
 
+export interface MarkTabNeedsUserCheckOptions {
+	hasCompletedFill?: boolean;
+}
+
 export interface TabQueueEngineDeps {
 	store?: LocalStore;
 	chromeApi?: QueueChromeApi;
@@ -122,6 +126,7 @@ export interface TabQueueEngine {
 		tabIdOrItemId: number | string,
 		reason: string,
 		kind?: NeedsUserCheckKind,
+		options?: MarkTabNeedsUserCheckOptions,
 	): Promise<QueueState>;
 	markTabFailed(tabIdOrItemId: number | string, reason: string): Promise<QueueState>;
 	markTabFilled(tabIdOrItemId: number | string): Promise<QueueState>;
@@ -457,6 +462,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 					tabId: null,
 					status: "pending",
 					reason: "",
+					hasCompletedFill: false,
 					updatedAt: timestamp,
 				});
 			}
@@ -722,6 +728,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 							tabId: null,
 							status: "pending" as const,
 							reason: "",
+							hasCompletedFill: false,
 							updatedAt: timestamp,
 						}
 					: item,
@@ -896,6 +903,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 		tabIdOrItemId: number | string,
 		reason: string,
 		kind: NeedsUserCheckKind = "other",
+		options?: MarkTabNeedsUserCheckOptions,
 	): Promise<QueueState> {
 		return transitionQueueItem({
 			resolveIndex: (items) => findItemIndex(items, tabIdOrItemId),
@@ -905,6 +913,12 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 				status: "needs_user_check",
 				reason: reason.trim(),
 				needsUserCheckKind: kind,
+				hasCompletedFill:
+					options?.hasCompletedFill !== undefined
+						? options.hasCompletedFill
+						: kind === "attention"
+							? true
+							: (item.hasCompletedFill ?? false),
 				updatedAt: timestamp,
 			}),
 			shouldScheduleNext: ({ target, updatedState }) =>
@@ -940,6 +954,7 @@ export function createTabQueueEngine(deps: TabQueueEngineDeps = {}): TabQueueEng
 				...clearNeedsUserCheckKind(item),
 				status: "filled",
 				reason: "",
+				hasCompletedFill: true,
 				updatedAt: timestamp,
 			}),
 			shouldScheduleNext: ({ target, updatedState }) =>

@@ -25,7 +25,8 @@ Provides the UI for selecting, configuring, and testing optional BYOK or local L
 - On mount, `AiProvidersView` hydrates cached catalogs synchronously for the active provider without flicker and triggers a quiet non-blocking background refresh when the active provider has saved credentials (or requires no API key) and its cache entry is missing or stale. Changing an API key or base URL invalidates the provider's cached catalog.
 - When no models are loaded yet, the fallback `Model` input shows an inline status or compact `Refresh models` action alongside plain helper text explaining that `Test & Refresh Models` loads the searchable catalog.
 - When `activeProvider === "none"`, a `100% Local mode` status card is rendered below the provider grid confirming that deterministic autofill, Resume Vault, Dictionary, and History run locally while `Ask Pipo` drafting stays off until a provider is selected.
-- `OllamaCorsHelper` is rendered only when `activeProvider === "ollama"` and the failed test result indicates CORS/403 (`code === "OLLAMA_CORS_ERROR"`, `status === 403`, or error/message text matching `ollama_cors_error`, `403`, or `cors`).
+- `AiProvidersView` renders a visually hidden polite `LiveStatus` region for `modelStatusMessage` announcing model catalog syncing, loading, and loaded model counts.
+- `OllamaCorsHelper` is rendered only when `activeProvider === "ollama"` and the failed test result indicates CORS/403 (`code === "OLLAMA_CORS_ERROR"`, `status === 403`, or error/message text matching `ollama_cors_error`, `403`, or `cors`), and renders two separate visually hidden `LiveStatus` regions outside interactive controls—an assertive region for `corsAlertMessage` and a polite region for `copyStatus`—rather than placing `role="alert"` on the interactive card.
 
 ## Side Effects
 - Reads/writes `ExtensionSettings` via `localStore.setSettings`.

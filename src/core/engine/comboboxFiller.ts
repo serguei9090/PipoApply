@@ -8,8 +8,10 @@ import {
 	closestAcrossShadows,
 	collectAncestorShadowRoots,
 	collectOpenShadowRoots,
+	getParentOrHost,
 	getWindow,
 	isElementVisible,
+	queryDeepSelector,
 	queryDeepSelectorAll,
 } from "./domUtils";
 import {
@@ -373,20 +375,21 @@ function findPortalSearchInput(
 	if (descriptor.innerInput && isElementVisible(descriptor.innerInput)) {
 		return descriptor.innerInput;
 	}
-	const inner = el.querySelector<HTMLInputElement>(COMPOSITE_COMBOBOX_INPUT_SELECTOR);
+	const inner = queryDeepSelector<HTMLInputElement>(el, COMPOSITE_COMBOBOX_INPUT_SELECTOR);
 	if (inner && isElementVisible(inner)) {
 		return inner;
 	}
 
 	const doc = el.ownerDocument;
 	for (const target of descriptor.getControlledElements(doc)) {
-		const inTarget = target.querySelector<HTMLInputElement>(COMPOSITE_COMBOBOX_INPUT_SELECTOR);
+		const inTarget = queryDeepSelector<HTMLInputElement>(target, COMPOSITE_COMBOBOX_INPUT_SELECTOR);
 		if (inTarget && isElementVisible(inTarget)) {
 			return inTarget;
 		}
-		const parent = target.parentElement;
+		const parent = getParentOrHost(target);
 		if (parent && parent !== doc.body && parent !== doc.documentElement) {
-			const siblingInput = parent.querySelector<HTMLInputElement>(
+			const siblingInput = queryDeepSelector<HTMLInputElement>(
+				parent,
 				COMPOSITE_COMBOBOX_INPUT_SELECTOR,
 			);
 			if (siblingInput && siblingInput !== el && isElementVisible(siblingInput)) {
