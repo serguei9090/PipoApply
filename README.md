@@ -48,7 +48,7 @@ bun run test:e2e:live
 - `bunx biome check .` (or `bun run check`) — Runs strict Biome linting and formatting checks across the repository (configured in [`biome.json`](./biome.json)).
 - `bun run lint` — Executes strict TypeScript typechecking (`tsc --noEmit`).
 - `bun run test` (or `bun test`) — Runs the Bun unit test suite (`bun test tests/unit src`; [`bunfig.toml`](./bunfig.toml) ignores `tests/e2e/**` during `bun test`).
-- `bun run test:e2e` — Builds the MV3 extension and runs Tier 1 Playwright E2E fixture specs (`tests/e2e/tier1-fixtures.spec.ts`).
+- `bun run test:e2e` — Builds the MV3 extension and runs Tier 1 Playwright E2E specs (`tests/e2e/tier1-fixtures.spec.ts` and `tests/e2e/a11y-target-size.spec.ts`).
 - `bun run test:e2e:live` — Builds the MV3 extension and runs Tier 2 live Playwright E2E specs (`tests/e2e/tier2-live.spec.ts`).
 - `bun run format` — Formats and checks code with Biome (`biome check --write .`, configured in [`biome.json`](./biome.json)).
 - `bun run build:extension` — Compiles the Chrome MV3 bundle into `dist/` and generates `dist/manifest.json`.
