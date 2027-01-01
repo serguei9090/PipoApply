@@ -41,6 +41,8 @@ export interface ComboboxFillResult {
 	status: "filled" | "needs_manual" | "cancelled";
 	matchedText: string | null;
 	confidence: number;
+	matchedValue?: string | null;
+	committedValue?: string | null;
 }
 
 const OPTION_SELECTOR = '[role="option"], .select__option, .ant-select-item-option';
@@ -580,10 +582,16 @@ function dispatchFocusOut(target: HTMLElement, win: Window & typeof globalThis):
 	}
 }
 
+function readOptionAttributeValue(opt: HTMLElement): string | null {
+	const value = opt.getAttribute("data-value")?.trim() || opt.getAttribute("value")?.trim() || "";
+	return value.length > 0 ? value : null;
+}
+
 function isSelectionCommitted(params: {
 	element: HTMLElement;
 	inputEl: HTMLInputElement | null;
 	bestOpt: HTMLElement;
+	bestOptionValue?: string | null;
 	bestText: string;
 	targetValue: string;
 	persistedValue: string;
@@ -598,6 +606,7 @@ function isSelectionCommitted(params: {
 		element,
 		inputEl,
 		bestOpt,
+		bestOptionValue,
 		bestText,
 		targetValue,
 		persistedValue,
@@ -611,8 +620,7 @@ function isSelectionCommitted(params: {
 	if (!persistedValue) return false;
 
 	const normBest = normalizeLabel(bestText);
-	const bestDataValue =
-		bestOpt.getAttribute("data-value")?.trim() || bestOpt.getAttribute("value")?.trim() || "";
+	const bestDataValue = bestOptionValue ?? readOptionAttributeValue(bestOpt) ?? "";
 	const normBestDataValue = bestDataValue ? normalizeLabel(bestDataValue) : "";
 	const matchesBest = (value: string): boolean => {
 		if (hasTextPolarityConflict(targetValue, value)) return false;
@@ -674,6 +682,7 @@ function waitForCommitSettlement(params: {
 	element: HTMLElement;
 	inputEl: HTMLInputElement | null;
 	bestOpt: HTMLElement;
+	bestOptionValue?: string | null;
 	bestText: string;
 	targetValue: string;
 	preClickChips: readonly string[];
@@ -689,6 +698,7 @@ function waitForCommitSettlement(params: {
 		element,
 		inputEl,
 		bestOpt,
+		bestOptionValue,
 		bestText,
 		targetValue,
 		preClickChips,
@@ -711,6 +721,7 @@ function waitForCommitSettlement(params: {
 			element,
 			inputEl,
 			bestOpt,
+			bestOptionValue,
 			bestText,
 			targetValue,
 			persistedValue,
@@ -1118,6 +1129,7 @@ export async function fillCombobox(
 	}
 
 	// 5. Select the matched option and verify committed widget state before dispatching Enter fallback
+	const bestOptionValue = readOptionAttributeValue(bestOpt);
 	const preClickChips = readComboboxRenderedValues(element);
 	const preClickInputValue = inputEl ? inputEl.value : null;
 	const expandedTargetsBefore = collectExpandedTargets(element).filter(
@@ -1146,6 +1158,7 @@ export async function fillCombobox(
 			element,
 			inputEl,
 			bestOpt,
+			bestOptionValue,
 			bestText,
 			targetValue,
 			preClickChips,
@@ -1203,6 +1216,7 @@ export async function fillCombobox(
 			element,
 			inputEl,
 			bestOpt,
+			bestOptionValue,
 			bestText,
 			targetValue,
 			persistedValue,
@@ -1230,5 +1244,7 @@ export async function fillCombobox(
 		status: "filled",
 		matchedText: bestText,
 		confidence: Number(bestScore.toFixed(3)),
+		matchedValue: bestOptionValue,
+		committedValue: persistedValue,
 	};
 }

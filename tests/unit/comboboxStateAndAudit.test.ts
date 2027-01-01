@@ -1728,6 +1728,399 @@ describe("shared ARIA 1.1 composite combobox descriptor and accessor", () => {
 	});
 });
 
+describe("verified option code return and post-fill audit for coded comboboxes", () => {
+	test("fillCombobox returns matchedValue and committedValue when widget commits data-value code", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		try {
+			win.document.write(`
+				<html><body>
+					<div class="select__container">
+						<input id="country-coded" role="combobox" aria-controls="country-coded-lb" />
+						<div id="country-coded-lb" role="listbox" style="display: none;">
+							<div role="option" id="opt-ca" data-value="CA">Canada</div>
+							<div role="option" id="opt-us" data-value="US">United States</div>
+						</div>
+					</div>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			const input = doc.getElementById("country-coded") as HTMLInputElement;
+			const listbox = doc.getElementById("country-coded-lb") as HTMLElement;
+			const usOpt = doc.getElementById("opt-us") as HTMLElement;
+
+			input.addEventListener("click", () => {
+				listbox.style.display = "block";
+			});
+			usOpt.addEventListener("click", () => {
+				input.value = "US";
+				listbox.style.display = "none";
+			});
+
+			const res = await fillCombobox(input, "United States", { timeoutMs: 200 });
+			expect(res.status).toBe("filled");
+			expect(res.matchedText).toBe("United States");
+			expect(res.matchedValue).toBe("US");
+			expect(res.committedValue).toBe("US");
+			expect(input.value).toBe("US");
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("fillForm passes post-fill audit for coded Country (US) and State (CA) comboboxes", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		try {
+			win.document.write(`
+				<html><body>
+					<form>
+						<label for="country-input">Country</label>
+						<div class="select__container">
+							<input id="country-input" name="country" role="combobox" aria-controls="country-lb" required />
+							<div id="country-lb" role="listbox" style="display: none;">
+								<div role="option" id="country-us" data-value="US">United States</div>
+								<div role="option" id="country-ca" data-value="CA">Canada</div>
+							</div>
+						</div>
+
+						<label for="state-input">State</label>
+						<div class="select__container">
+							<input id="state-input" name="state" role="combobox" aria-controls="state-lb" required />
+							<div id="state-lb" role="listbox" style="display: none;">
+								<div role="option" id="state-ca" data-value="CA">California</div>
+								<div role="option" id="state-ny" data-value="NY">New York</div>
+							</div>
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			const countryInput = doc.getElementById("country-input") as HTMLInputElement;
+			const countryLb = doc.getElementById("country-lb") as HTMLElement;
+			const countryUs = doc.getElementById("country-us") as HTMLElement;
+			const stateInput = doc.getElementById("state-input") as HTMLInputElement;
+			const stateLb = doc.getElementById("state-lb") as HTMLElement;
+			const stateCa = doc.getElementById("state-ca") as HTMLElement;
+
+			countryInput.addEventListener("click", () => {
+				countryLb.style.display = "block";
+			});
+			countryUs.addEventListener("click", () => {
+				countryInput.value = "US";
+				countryLb.style.display = "none";
+			});
+			stateInput.addEventListener("click", () => {
+				stateLb.style.display = "block";
+			});
+			stateCa.addEventListener("click", () => {
+				stateInput.value = "CA";
+				stateLb.style.display = "none";
+			});
+
+			const profile = CandidateProfileSchema.parse({
+				personal: {
+					country: "United States",
+					state: "California",
+				},
+			});
+
+			const result = await fillForm(doc, GREENHOUSE_URL, {
+				profile,
+				dictionary: [],
+				delayRangeMs: [0, 0],
+				comboboxTimeoutMs: 200,
+			});
+
+			expect(countryInput.value).toBe("US");
+			expect(stateInput.value).toBe("CA");
+			expect(result.filledCount).toBe(2);
+			expect(result.missingFields).toHaveLength(0);
+			expect(result.outcomes.map((o) => o.status)).toEqual(["filled", "filled"]);
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("fillForm passes post-fill audit for opaque composite data-value code when listbox unmounts immediately", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		try {
+			win.document.write(`
+				<html><body>
+					<form>
+						<label for="office-location">Office Location</label>
+						<div class="select__container" id="office-wrap">
+							<input id="office-location" name="office_location" role="combobox" aria-controls="office-lb" required />
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			const wrap = doc.getElementById("office-wrap") as HTMLElement;
+			const input = doc.getElementById("office-location") as HTMLInputElement;
+
+			input.addEventListener("click", () => {
+				if (doc.getElementById("office-lb")) return;
+				const lb = doc.createElement("div");
+				lb.id = "office-lb";
+				lb.setAttribute("role", "listbox");
+				const opt = doc.createElement("div");
+				opt.setAttribute("role", "option");
+				opt.setAttribute("data-value", "US-FL-MIA");
+				opt.textContent = "Miami, FL";
+				opt.addEventListener("click", () => {
+					input.value = "US-FL-MIA";
+					lb.remove();
+				});
+				lb.appendChild(opt);
+				wrap.appendChild(lb);
+			});
+
+			const dictionary: DictionaryEntry[] = [
+				{
+					id: "dict-office",
+					normalizedLabel: "office location",
+					fieldType: "combobox",
+					answerValue: "Miami, FL",
+					keywords: ["office", "location"],
+					createdAt: "2026-01-01T00:00:00.000Z",
+					usageCount: 0,
+				},
+			];
+
+			const result = await fillForm(doc, GREENHOUSE_URL, {
+				profile: CandidateProfileSchema.parse({}),
+				dictionary,
+				delayRangeMs: [0, 0],
+				comboboxTimeoutMs: 200,
+			});
+
+			expect(input.value).toBe("US-FL-MIA");
+			expect(doc.getElementById("office-lb")).toBeNull();
+			expect(result.filledCount).toBe(1);
+			expect(result.missingFields).toHaveLength(0);
+			expect(result.outcomes[0]?.status).toBe("filled");
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("fillForm downgrades coded combobox to needs_manual value_mismatch when committed code reverts to wrong code or empty", async () => {
+		for (const revertedValue of ["NY", ""]) {
+			const win = new Window({ url: GREENHOUSE_URL });
+			try {
+				win.document.write(`
+					<html><body>
+						<form>
+							<label for="state-revert">State</label>
+							<div class="select__container">
+								<input id="state-revert" name="state" role="combobox" aria-controls="state-revert-lb" required />
+								<div id="state-revert-lb" role="listbox" style="display: none;">
+									<div role="option" id="state-revert-ca" data-value="CA">California</div>
+									<div role="option" id="state-revert-ny" data-value="NY">New York</div>
+								</div>
+							</div>
+							<label for="next-field">First Name</label>
+							<input id="next-field" name="first_name" type="text" />
+						</form>
+					</body></html>
+				`);
+				const doc = win.document as unknown as Document;
+				const stateInput = doc.getElementById("state-revert") as HTMLInputElement;
+				const stateLb = doc.getElementById("state-revert-lb") as HTMLElement;
+				const stateCa = doc.getElementById("state-revert-ca") as HTMLElement;
+				const nextField = doc.getElementById("next-field") as HTMLInputElement;
+
+				stateInput.addEventListener("click", () => {
+					stateLb.style.display = "block";
+				});
+				stateCa.addEventListener("click", () => {
+					stateInput.value = "CA";
+					stateLb.style.display = "none";
+				});
+				// Simulate framework reverting state code when a subsequent field updates
+				nextField.addEventListener("input", () => {
+					stateInput.value = revertedValue;
+				});
+
+				const profile = CandidateProfileSchema.parse({
+					personal: {
+						state: "California",
+						firstName: "Alex",
+					},
+				});
+
+				const result = await fillForm(doc, GREENHOUSE_URL, {
+					profile,
+					dictionary: [],
+					delayRangeMs: [0, 0],
+					comboboxTimeoutMs: 200,
+				});
+
+				const stateOutcome = result.outcomes.find((o) => o.label.toLowerCase().includes("state"));
+				expect(stateOutcome?.status).toBe("needs_manual");
+				expect(stateOutcome?.attentionReason).toBe("value_mismatch");
+				expect(result.filledCount).toBe(1);
+				expect(result.missingFields.some((f) => f.id === "state-revert")).toBe(true);
+			} finally {
+				await win.close();
+			}
+		}
+	});
+
+	test("fillForm passes post-fill audit for Workday skills multiselect committing data-value coded chips and downgrades dropped chips", async () => {
+		const runSkillsMultiselect = async (dropSecondChip: boolean) => {
+			const win = new Window({ url: WORKDAY_URL });
+			try {
+				win.document.write(`
+					<html><body>
+						<form>
+							<div data-automation-id="multiselectInputContainer">
+								<label for="skills-input">Skills</label>
+								<ul data-automation-id="selectedItemList" id="skills-chips"></ul>
+								<input id="skills-input" data-automation-id="searchBox" role="combobox" aria-controls="skills-lb" required />
+								<div id="skills-lb" role="listbox" style="display: none;">
+									<div role="option" id="skill-ts" data-value="TS">TypeScript</div>
+									<div role="option" id="skill-py" data-value="PY">Python</div>
+								</div>
+							</div>
+							<label for="first-name">First Name</label>
+							<input id="first-name" name="first_name" type="text" />
+						</form>
+					</body></html>
+				`);
+				const doc = win.document as unknown as Document;
+				const input = doc.getElementById("skills-input") as HTMLInputElement;
+				const lb = doc.getElementById("skills-lb") as HTMLElement;
+				const chips = doc.getElementById("skills-chips") as HTMLElement;
+				const tsOpt = doc.getElementById("skill-ts") as HTMLElement;
+				const pyOpt = doc.getElementById("skill-py") as HTMLElement;
+				const firstName = doc.getElementById("first-name") as HTMLInputElement;
+
+				const addChip = (code: string) => {
+					const li = doc.createElement("li");
+					li.setAttribute("data-automation-id", "selectedItem");
+					li.textContent = code;
+					chips.appendChild(li);
+					input.value = "";
+					lb.style.display = "none";
+				};
+
+				input.addEventListener("click", () => {
+					lb.style.display = "block";
+				});
+				tsOpt.addEventListener("click", () => addChip("TS"));
+				pyOpt.addEventListener("click", () => addChip("PY"));
+
+				if (dropSecondChip) {
+					firstName.addEventListener("input", () => {
+						const items = chips.querySelectorAll("li");
+						items[1]?.remove();
+					});
+				}
+
+				const profile = CandidateProfileSchema.parse({
+					personal: {
+						firstName: "Alex",
+					},
+					skills: ["TypeScript", "Python"],
+				});
+
+				return await fillForm(doc, WORKDAY_URL, {
+					profile,
+					dictionary: [],
+					delayRangeMs: [0, 0],
+					comboboxTimeoutMs: 200,
+				});
+			} finally {
+				await win.close();
+			}
+		};
+
+		const passResult = await runSkillsMultiselect(false);
+		const passSkillsOutcome = passResult.outcomes.find((o) =>
+			o.label.toLowerCase().includes("skills"),
+		);
+		expect(passSkillsOutcome?.status).toBe("filled");
+		expect(passResult.filledCount).toBe(2);
+		expect(passResult.missingFields).toHaveLength(0);
+
+		const failResult = await runSkillsMultiselect(true);
+		const failSkillsOutcome = failResult.outcomes.find((o) =>
+			o.label.toLowerCase().includes("skills"),
+		);
+		expect(failSkillsOutcome?.status).toBe("needs_manual");
+		expect(failSkillsOutcome?.attentionReason).toBe("value_mismatch");
+		expect(failResult.missingFields.some((f) => f.id === "skills-input")).toBe(true);
+	});
+
+	test("fillForm passes post-fill audit for pre-filled multiselect combobox appending a coded chip", async () => {
+		const win = new Window({ url: GREENHOUSE_URL });
+		try {
+			win.document.write(`
+				<html><body>
+					<form>
+						<label for="regions-input">Preferred Regions</label>
+						<div class="select__container">
+							<div class="select__value-container" id="region-chips">
+								<div class="select__multi-value"><div class="select__multi-value__label">US-NY</div></div>
+							</div>
+							<input id="regions-input" role="combobox" aria-controls="regions-lb" required />
+							<div id="regions-lb" role="listbox" style="display: none;">
+								<div role="option" id="region-ca" data-value="US-CA">California</div>
+							</div>
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			const input = doc.getElementById("regions-input") as HTMLInputElement;
+			const lb = doc.getElementById("regions-lb") as HTMLElement;
+			const chips = doc.getElementById("region-chips") as HTMLElement;
+			const caOpt = doc.getElementById("region-ca") as HTMLElement;
+
+			input.addEventListener("click", () => {
+				lb.style.display = "block";
+			});
+			caOpt.addEventListener("click", () => {
+				const chip = doc.createElement("div");
+				chip.className = "select__multi-value";
+				const label = doc.createElement("div");
+				label.className = "select__multi-value__label";
+				label.textContent = "US-CA";
+				chip.appendChild(label);
+				chips.appendChild(chip);
+				input.value = "";
+				lb.style.display = "none";
+			});
+
+			const dictionary: DictionaryEntry[] = [
+				{
+					id: "dict-region",
+					normalizedLabel: "preferred regions",
+					fieldType: "combobox",
+					answerValue: "California",
+					keywords: ["preferred", "regions"],
+					createdAt: "2026-01-01T00:00:00.000Z",
+					usageCount: 0,
+				},
+			];
+
+			const result = await fillForm(doc, GREENHOUSE_URL, {
+				profile: CandidateProfileSchema.parse({}),
+				dictionary,
+				overwriteExisting: true,
+				delayRangeMs: [0, 0],
+				comboboxTimeoutMs: 200,
+			});
+
+			expect(result.filledCount).toBe(1);
+			expect(result.missingFields).toHaveLength(0);
+			expect(result.outcomes[0]?.status).toBe("filled");
+		} finally {
+			await win.close();
+		}
+	});
+});
+
 describe("combobox preferFirstMatch canonical location gating", () => {
 	test("does not enable preferFirstMatch on non-canonical office or work-arrangement location comboboxes", async () => {
 		const win = new Window({ url: GREENHOUSE_URL });
