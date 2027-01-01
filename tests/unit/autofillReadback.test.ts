@@ -2685,6 +2685,168 @@ describe("unmounted file chips and cover letter overwrite cleanup", () => {
 			await win.close();
 		}
 	});
+
+	test("valuesMatchAfterFill with kind='file' normalizes basenames, allows bounded chip chrome, and rejects mismatched or empty filenames", () => {
+		expect(valuesMatchAfterFill("Jane_Doe_Resume.pdf", "Jane_Doe_Resume.pdf", "file")).toBe(true);
+		expect(
+			valuesMatchAfterFill("Jane_Doe_Resume.pdf", "C:\\fakepath\\Jane_Doe_Resume.pdf", "file"),
+		).toBe(true);
+		expect(
+			valuesMatchAfterFill("Jane_Doe_Resume.pdf", "/Users/jane/Jane_Doe_Resume.pdf", "file"),
+		).toBe(true);
+		expect(valuesMatchAfterFill("Jane_Doe_Resume.pdf", "Jane_Doe_Resume.pdf×", "file")).toBe(true);
+		expect(valuesMatchAfterFill("Jane_Doe_Resume.pdf", "Jane_Doe_Resume.pdf Remove", "file")).toBe(
+			true,
+		);
+		expect(valuesMatchAfterFill("Jane_Doe_Resume.pdf", "✓ Jane_Doe_Resume.pdf ×", "file")).toBe(
+			true,
+		);
+
+		expect(valuesMatchAfterFill("Jane_Doe_Resume.pdf", "", "file")).toBe(false);
+		expect(valuesMatchAfterFill("Jane_Doe_Resume.pdf", "Other_Resume.pdf", "file")).toBe(false);
+		expect(valuesMatchAfterFill("Jane_Doe_Resume.pdf", "Old_Jane_Doe_Resume.pdf", "file")).toBe(
+			false,
+		);
+		expect(valuesMatchAfterFill("Jane_Doe_Resume.pdf", "Jane_Doe_Resume.pdf_v2.pdf", "file")).toBe(
+			false,
+		);
+		expect(valuesMatchAfterFill("Jane_Doe_Resume.pdf", "Upload Jane_Doe_Resume.pdf", "file")).toBe(
+			false,
+		);
+
+		// Non-file kinds remain strict
+		expect(valuesMatchAfterFill("Jane_Doe_Resume.pdf", "Jane_Doe_Resume.pdf Remove", "text")).toBe(
+			false,
+		);
+	});
+
+	test("fillForm post-fill audit keeps mounted file input filled when input.files resets and chip renders with nested remove button chrome", async () => {
+		const url = "https://boards.greenhouse.io/acme/jobs/309";
+		const win = new Window({ url });
+		try {
+			win.document.write(`
+				<html><body>
+					<form id="application_form">
+						<div class="field" id="resume_section">
+							<label for="resume_file">Resume/CV *</label>
+							<input id="resume_file" name="resume" type="file" required />
+							<div id="resume_chip_host"></div>
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			const input = doc.getElementById("resume_file") as HTMLInputElement;
+			const chipHost = doc.getElementById("resume_chip_host") as HTMLElement;
+
+			input.addEventListener("change", () => {
+				const attachedName = input.files?.[0]?.name ?? "";
+				input.files = new win.DataTransfer().files as unknown as FileList;
+				setTimeout(() => {
+					chipHost.innerHTML = `<div class="file-chip"><span>${attachedName}</span> <button type="button">Remove</button></div>`;
+				}, 20);
+			});
+
+			const result = await fillForm(doc, url, {
+				profile: makeProfile(),
+				resumeFile: makePdfPayload("Jane_Doe_Resume.pdf"),
+				delayRangeMs: [0, 0],
+			});
+
+			expect(input.isConnected).toBe(true);
+			expect(input.files?.length ?? 0).toBe(0);
+			expect(result.filledCount).toBe(1);
+			expect(result.missingFields).toHaveLength(0);
+			expect(result.completionStatus).toBe("complete");
+			expect(result.outcomes[0]?.status).toBe("filled");
+			expect(result.outcomes[0]?.valueApplied).toBe("Jane_Doe_Resume.pdf");
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("fillForm post-fill audit verifies mounted file input via scoped section chip when chip renders outside immediate input wrapper", async () => {
+		const url = "https://boards.greenhouse.io/acme/jobs/310";
+		const win = new Window({ url });
+		try {
+			win.document.write(`
+				<html><body>
+					<form id="application_form">
+						<section id="resume_section">
+							<h2>Resume/CV</h2>
+							<div class="upload-trigger">
+								<label for="resume_file">Resume *</label>
+								<input id="resume_file" name="resume" type="file" required />
+							</div>
+							<div id="external_chip_list"></div>
+						</section>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			const input = doc.getElementById("resume_file") as HTMLInputElement;
+			const chipList = doc.getElementById("external_chip_list") as HTMLElement;
+
+			input.addEventListener("change", () => {
+				const attachedName = input.files?.[0]?.name ?? "";
+				input.files = new win.DataTransfer().files as unknown as FileList;
+				chipList.innerHTML = `<div><span>${attachedName}</span><button type="button" aria-label="Remove">×</button></div>`;
+			});
+
+			const result = await fillForm(doc, url, {
+				profile: makeProfile(),
+				resumeFile: makePdfPayload("Jane_Doe_Resume.pdf"),
+				delayRangeMs: [0, 0],
+			});
+
+			expect(input.isConnected).toBe(true);
+			expect(result.filledCount).toBe(1);
+			expect(result.missingFields).toHaveLength(0);
+			expect(result.completionStatus).toBe("complete");
+			expect(result.outcomes[0]?.status).toBe("filled");
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("fillForm post-fill audit marks genuinely rejected or mismatched file upload as needs_manual and keeps it in missingFields", async () => {
+		const url = "https://boards.greenhouse.io/acme/jobs/311";
+		const win = new Window({ url });
+		try {
+			win.document.write(`
+				<html><body>
+					<form id="application_form">
+						<div class="field" id="resume_section">
+							<label for="resume_file">Resume/CV *</label>
+							<input id="resume_file" name="resume" type="file" required />
+							<div id="resume_chip_host"></div>
+						</div>
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			const input = doc.getElementById("resume_file") as HTMLInputElement;
+			const chipHost = doc.getElementById("resume_chip_host") as HTMLElement;
+
+			input.addEventListener("change", () => {
+				// Reject upload: clear input.files and render a different filename chip
+				input.files = new win.DataTransfer().files as unknown as FileList;
+				chipHost.innerHTML = `<div class="file-chip"><span>Unrelated_Doc.pdf</span><button type="button">×</button></div>`;
+			});
+
+			const result = await fillForm(doc, url, {
+				profile: makeProfile(),
+				resumeFile: makePdfPayload("Jane_Doe_Resume.pdf"),
+				delayRangeMs: [0, 0],
+			});
+
+			expect(result.filledCount).toBe(0);
+			expect(result.outcomes[0]?.status).toBe("needs_manual");
+			expect(result.missingFields.map((f) => f.id)).toContain("resume_file");
+		} finally {
+			await win.close();
+		}
+	});
 });
 
 describe("strict numeric verification & non-numeric placeholder rejection", () => {

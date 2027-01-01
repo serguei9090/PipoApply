@@ -30,6 +30,7 @@ import {
 	buildDeepSelector,
 	closestAcrossShadows,
 	createDeepDomScanContext,
+	extractAttachmentChipText,
 	findElementByIdInRoot,
 	findLabelForInRoot,
 	getOpenShadowRoot,
@@ -1555,8 +1556,9 @@ export function getExplicitAttachmentChipNames(container: Element): string[] {
 		const dataName = chip.getAttribute("data-filename")?.trim().toLowerCase();
 		if (dataName) {
 			names.push(dataName);
+			continue;
 		}
-		const text = (chip.textContent ?? "").trim().toLowerCase();
+		const text = extractAttachmentChipText(chip).toLowerCase();
 		if (text && text.length <= 160 && !HELPER_TEXT_HINT_RE.test(text)) {
 			names.push(text);
 		}
@@ -1564,7 +1566,7 @@ export function getExplicitAttachmentChipNames(container: Element): string[] {
 	return names;
 }
 
-function readAttachmentChipFileName(el: Element): string {
+export function readAttachmentChipFileName(el: Element): string {
 	const container = findAttachmentContainer(el);
 	if (!container) return "";
 	for (const chip of queryDeepSelectorAll<HTMLElement>(container, ATTACHMENT_CHIP_SELECTOR)) {
@@ -1575,7 +1577,7 @@ function readAttachmentChipFileName(el: Element): string {
 		if (dataName) {
 			return dataName;
 		}
-		const text = (chip.textContent ?? "").trim();
+		const text = extractAttachmentChipText(chip);
 		if (
 			text &&
 			text.length <= 160 &&

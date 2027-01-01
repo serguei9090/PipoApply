@@ -55,6 +55,7 @@ import {
 	queryDeepSelectorAll,
 	queryNamedRadios,
 	queryNamedRadiosForElement,
+	readAttachmentChipFileName,
 	setCheckboxValue,
 	setNativeValue,
 } from "./domUtils";
@@ -411,11 +412,259 @@ function createDragEvent(
 	return event;
 }
 
+const FILE_HELPER_TEXT_HINT_RE = /\b(?:upload|attach|example|e\.g\.|max|accept|format|allowed)\b/i;
+const FILE_ATTACHMENT_EXT_RE = /\.(?:pdf|docx?|txt|rtf)\b/i;
+const FILE_NAME_BOUNDARY_CHAR_RE = /[a-z0-9_.-]/i;
+const FILE_UPLOAD_SETTLE_TIMEOUT_MS = 350;
+const FILE_UPLOAD_SETTLE_POLL_MS = 40;
+const CONTAINER_CHIP_CANDIDATE_SELECTOR = "span, p, div, a, li";
+const CONTAINER_CHIP_IGNORE_SELECTOR =
+	'input, label, [class*="help" i], [class*="hint" i], [class*="description" i], [class*="instruction" i]';
+
+function normalizeFileBasename(raw: string): string {
+	const trimmed = raw.trim().replace(/\s+/g, " ");
+	if (!trimmed) return "";
+	if (/^(?:[a-z]:\\|[\\/])/i.test(trimmed)) {
+		const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+		if (lastSlash >= 0) {
+			return trimmed
+				.slice(lastSlash + 1)
+				.trim()
+				.toLowerCase();
+		}
+	}
+	return trimmed.replace(/^(?:[^\\/\s]+[\\/])+/, "").toLowerCase();
+}
+
+function matchesAttachmentFileName(actual: string, expected: string): boolean {
+	const expBase = normalizeFileBasename(expected);
+	const actBase = normalizeFileBasename(actual);
+	if (!expBase || !actBase) return false;
+	if (actBase === expBase) return true;
+
+	if (actBase.length > expBase.length + 16) return false;
+	if (!FILE_HELPER_TEXT_HINT_RE.test(expBase) && FILE_HELPER_TEXT_HINT_RE.test(actBase)) {
+		return false;
+	}
+
+	let searchFrom = 0;
+	while (searchFrom <= actBase.length - expBase.length) {
+		const idx = actBase.indexOf(expBase, searchFrom);
+		if (idx === -1) break;
+		const before = idx > 0 ? (actBase[idx - 1] ?? "") : "";
+		const after = actBase[idx + expBase.length] ?? "";
+		const cleanBefore = !before || !FILE_NAME_BOUNDARY_CHAR_RE.test(before);
+		const cleanAfter = !after || !FILE_NAME_BOUNDARY_CHAR_RE.test(after);
+		if (cleanBefore && cleanAfter) {
+			const prefix = actBase.slice(0, idx).trim();
+			const suffix = actBase.slice(idx + expBase.length).trim();
+			if (!FILE_ATTACHMENT_EXT_RE.test(prefix) && !FILE_ATTACHMENT_EXT_RE.test(suffix)) {
+				return true;
+			}
+		}
+		searchFrom = idx + 1;
+	}
+	return false;
+}
+
+function hasMatchingAttachmentChipInContainer(
+	container: Element | null | undefined,
+	targetFileName: string,
+): boolean {
+	if (!container?.isConnected || !targetFileName.trim()) {
+		return false;
+	}
+	const explicitNames = getExplicitAttachmentChipNames(container);
+	if (explicitNames.some((text) => matchesAttachmentFileName(text, targetFileName))) {
+		return true;
+	}
+	const candidates = queryDeepSelectorAll<HTMLElement>(
+		container,
+		CONTAINER_CHIP_CANDIDATE_SELECTOR,
+	);
+	for (const node of candidates) {
+		if (node.children.length > 2) continue;
+		if (node.matches(CONTAINER_CHIP_IGNORE_SELECTOR)) continue;
+		const chipName = readAttachmentChipFileName(node);
+		if (chipName && matchesAttachmentFileName(chipName, targetFileName)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function inferAttachmentSection(
+	input: HTMLInputElement,
+	container: Element | null,
+): "resume" | "coverLetter" | null {
+	const hints = [
+		input.id,
+		input.getAttribute("name") ?? "",
+		input.getAttribute("aria-label") ?? "",
+		input.getAttribute("data-automation-id") ?? "",
+		container?.getAttribute("data-automation-id") ?? "",
+		container?.getAttribute("id") ?? "",
+	]
+		.join(" ")
+		.toLowerCase();
+	if (/\bcover[\s_-]*letter\b/i.test(hints)) {
+		return "coverLetter";
+	}
+	if (/\bresume\b|\bcv\b/i.test(hints)) {
+		return "resume";
+	}
+	return null;
+}
+
+function hasVerifiedFileAttachmentChip(
+	doc: Document | null,
+	container: Element | null | undefined,
+	section: "resume" | "coverLetter" | null | undefined,
+	targetFileName: string,
+): boolean {
+	if (!targetFileName.trim()) return false;
+	if (hasMatchingAttachmentChipInContainer(container, targetFileName)) {
+		return true;
+	}
+	if (!doc) return false;
+	if (section === "coverLetter") {
+		return hasScopedAttachmentChip(doc, {
+			targetSectionRe: /\bcover\s*letter\b/i,
+			otherSectionRe: /\bresume\b|\bcv\b/i,
+			fileName: targetFileName,
+		});
+	}
+	if (section === "resume") {
+		return hasScopedAttachmentChip(doc, {
+			targetSectionRe: /\bresume\b|\bcv\b/i,
+			otherSectionRe: /\bcover\s*letter\b/i,
+			fileName: targetFileName,
+		});
+	}
+	return hasScopedAttachmentChip(doc, {
+		targetSectionRe: /\bresume\b|\bcv\b|\bcover[\s_-]*letter\b/i,
+		fileName: targetFileName,
+	});
+}
+
+function attachFileAndDispatchEvents(
+	input: HTMLInputElement,
+	fileData: ResumeFilePayload,
+): "attached" | "cleared_after_dispatch" | "rejected_before_dispatch" {
+	const combined = fileData.base64Chunks.join("");
+	if (!combined) return "rejected_before_dispatch";
+
+	const targetFileName = fileData.fileName || "resume.pdf";
+	const preDispatchContainer = findAttachmentContainer(input);
+	const win = getWindow(input);
+	const bytes = decodeBase64ToBytes(combined);
+	const FileCtor = win.File ?? File;
+	const DataTransferCtor = win.DataTransfer ?? DataTransfer;
+
+	const file = new FileCtor([bytes], targetFileName, {
+		type: fileData.mimeType || "application/pdf",
+	});
+	const dt = new DataTransferCtor();
+	dt.items.add(file);
+	input.files = dt.files;
+
+	const assignedFileName = input.files?.[0]?.name ?? "";
+	if (
+		(input.files?.length ?? 0) === 0 ||
+		!matchesAttachmentFileName(assignedFileName, targetFileName)
+	) {
+		return "rejected_before_dispatch";
+	}
+
+	const dropTarget = resolveDropzoneEventTarget(input);
+	dropTarget.dispatchEvent(createDragEvent(win, "dragenter", dt));
+	dropTarget.dispatchEvent(createDragEvent(win, "dragover", dt));
+	dropTarget.dispatchEvent(createDragEvent(win, "drop", dt));
+
+	input.dispatchEvent(new win.Event("input", { bubbles: true }));
+	input.dispatchEvent(new win.Event("change", { bubbles: true }));
+
+	const postFileName = input.files?.[0]?.name ?? "";
+	if ((input.files?.length ?? 0) > 0 && matchesAttachmentFileName(postFileName, targetFileName)) {
+		return "attached";
+	}
+
+	const postDispatchContainer = input.isConnected ? findAttachmentContainer(input) : null;
+	if (
+		hasMatchingAttachmentChipInContainer(postDispatchContainer, targetFileName) ||
+		(preDispatchContainer !== postDispatchContainer &&
+			hasMatchingAttachmentChipInContainer(preDispatchContainer, targetFileName))
+	) {
+		return "attached";
+	}
+
+	return "cleared_after_dispatch";
+}
+
+async function waitForFileUploadSettle(
+	input: HTMLInputElement,
+	container: Element | null,
+	doc: Document | null,
+	section: "resume" | "coverLetter" | null,
+	targetFileName: string,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	const checkAttached = (): boolean => {
+		const liveFileName = input.files?.[0]?.name ?? "";
+		if (
+			input.isConnected &&
+			(input.files?.length ?? 0) > 0 &&
+			matchesAttachmentFileName(liveFileName, targetFileName)
+		) {
+			return true;
+		}
+		const liveContainer = input.isConnected ? findAttachmentContainer(input) : null;
+		if (hasVerifiedFileAttachmentChip(doc, liveContainer ?? container, section, targetFileName)) {
+			return true;
+		}
+		if (
+			container &&
+			liveContainer &&
+			container !== liveContainer &&
+			hasMatchingAttachmentChipInContainer(container, targetFileName)
+		) {
+			return true;
+		}
+		return false;
+	};
+
+	if (signal?.aborted) return false;
+	if (checkAttached()) return true;
+
+	const mutationWaiter = doc ? createDomMutationWaiter(doc) : null;
+	const deadline = Date.now() + FILE_UPLOAD_SETTLE_TIMEOUT_MS;
+	try {
+		while (!signal?.aborted) {
+			if (checkAttached()) return true;
+			const remaining = deadline - Date.now();
+			if (remaining <= 0) break;
+			if (mutationWaiter) {
+				const mutated = await mutationWaiter.waitForMutation(
+					Math.min(remaining, FILE_UPLOAD_SETTLE_POLL_MS),
+					signal,
+				);
+				if (signal?.aborted) return false;
+				if (mutated && checkAttached()) return true;
+			} else {
+				await sleep(Math.min(remaining, FILE_UPLOAD_SETTLE_POLL_MS), signal);
+			}
+		}
+		return !signal?.aborted && checkAttached();
+	} finally {
+		mutationWaiter?.disconnect();
+	}
+}
+
 export async function replaceOrAttachFile(
 	input: HTMLInputElement,
 	fileData: ResumeFilePayload,
 	signal?: AbortSignal,
-	options?: { forceReplace?: boolean },
+	options?: { forceReplace?: boolean; section?: "resume" | "coverLetter" },
 ): Promise<"attached" | "already_same" | "failed"> {
 	const payloadDescriptor = {
 		fileName: fileData.fileName || "resume.pdf",
@@ -442,9 +691,8 @@ export async function replaceOrAttachFile(
 
 	if (container) {
 		const chipTexts = getExplicitAttachmentChipNames(container);
-		const matchesSameChip = chipTexts.some(
-			(text) =>
-				text === targetName || (text.includes(targetName) && text.length <= targetName.length + 12),
+		const matchesSameChip = chipTexts.some((text) =>
+			matchesAttachmentFileName(text, payloadDescriptor.fileName),
 		);
 		if (!forceReplace && matchesSameChip) {
 			return "already_same";
@@ -453,7 +701,7 @@ export async function replaceOrAttachFile(
 		const hasOtherFile =
 			Boolean(currentInputFile) ||
 			matchesSameChip ||
-			chipTexts.some((text) => /\.(?:pdf|docx?|txt|rtf)\b/i.test(text));
+			chipTexts.some((text) => FILE_ATTACHMENT_EXT_RE.test(text));
 		if (hasOtherFile) {
 			const removeBtn = queryDeepSelector<HTMLElement>(
 				container,
@@ -481,33 +729,29 @@ export async function replaceOrAttachFile(
 		return "failed";
 	}
 
-	return attachPdfFromBase64(targetInput, fileData) ? "attached" : "failed";
+	const activeContainer = findAttachmentContainer(targetInput) ?? container;
+	const section = options?.section ?? inferAttachmentSection(targetInput, activeContainer);
+	const dispatchStatus = attachFileAndDispatchEvents(targetInput, fileData);
+	if (dispatchStatus === "attached") {
+		return "attached";
+	}
+	if (dispatchStatus === "rejected_before_dispatch") {
+		return "failed";
+	}
+
+	const settled = await waitForFileUploadSettle(
+		targetInput,
+		activeContainer,
+		doc,
+		section,
+		payloadDescriptor.fileName,
+		signal,
+	);
+	return settled ? "attached" : "failed";
 }
 
 export function attachPdfFromBase64(input: HTMLInputElement, fileData: ResumeFilePayload): boolean {
-	const combined = fileData.base64Chunks.join("");
-	if (!combined) return false;
-
-	const win = getWindow(input);
-	const bytes = decodeBase64ToBytes(combined);
-	const FileCtor = win.File ?? File;
-	const DataTransferCtor = win.DataTransfer ?? DataTransfer;
-
-	const file = new FileCtor([bytes], fileData.fileName || "resume.pdf", {
-		type: fileData.mimeType || "application/pdf",
-	});
-	const dt = new DataTransferCtor();
-	dt.items.add(file);
-	input.files = dt.files;
-
-	const dropTarget = resolveDropzoneEventTarget(input);
-	dropTarget.dispatchEvent(createDragEvent(win, "dragenter", dt));
-	dropTarget.dispatchEvent(createDragEvent(win, "dragover", dt));
-	dropTarget.dispatchEvent(createDragEvent(win, "drop", dt));
-
-	input.dispatchEvent(new win.Event("input", { bubbles: true }));
-	input.dispatchEvent(new win.Event("change", { bubbles: true }));
-	return (input.files?.length ?? 0) > 0;
+	return attachFileAndDispatchEvents(input, fileData) === "attached";
 }
 
 function resolveNullableBoolean(value: boolean | null): "Yes" | "No" | null {
@@ -1670,6 +1914,10 @@ export function valuesMatchAfterFill(
 	const actCollapsed = act.replace(/\s+/g, " ");
 	if (expCollapsed.toLowerCase() === actCollapsed.toLowerCase()) return true;
 
+	if (kind === "file") {
+		return matchesAttachmentFileName(act, exp);
+	}
+
 	if (kind === "checkbox") {
 		const expBool = parseExplicitBoolean(exp);
 		const actBool = parseExplicitBoolean(act);
@@ -2371,6 +2619,7 @@ export async function fillForm(
 					const attachmentContainer = findAttachmentContainer(el);
 					const fileRes = await replaceOrAttachFile(el as HTMLInputElement, targetPayload, signal, {
 						forceReplace: overwriteExisting || replaceDocuments,
+						section: targetSection,
 					});
 					if (fileRes === "attached") {
 						settledElements.add(el);
@@ -3043,6 +3292,8 @@ export async function fillForm(
 		outcome.attentionReason = attentionReason;
 	};
 
+	const verifiedMountedFilePostValues = new Map<string, string>();
+
 	for (const outcome of outcomes) {
 		if (outcome.status !== "filled" && outcome.status !== "needs_manual") continue;
 		const origField = fieldById.get(outcome.fieldId);
@@ -3053,25 +3304,14 @@ export async function fillForm(
 			if (outcome.status === "filled") {
 				if (origField.kind === "file" && outcome.valueApplied) {
 					const fileAudit = fileUploadAuditByFieldId.get(origField.fieldId);
-					const targetName = outcome.valueApplied.trim().toLowerCase();
-					let hasMatchingChip = false;
-					if (fileAudit?.container?.isConnected && targetName) {
-						const chipNames = getExplicitAttachmentChipNames(fileAudit.container);
-						hasMatchingChip = chipNames.some(
-							(text) =>
-								text === targetName ||
-								(text.includes(targetName) && text.length <= targetName.length + 12),
-						);
-					}
-					if (!hasMatchingChip && targetName) {
-						const isCover = fileAudit?.section === "coverLetter";
-						hasMatchingChip = hasScopedAttachmentChip(doc, {
-							targetSectionRe: isCover ? /\bcover\s*letter\b/i : /\bresume\b|\bcv\b/i,
-							otherSectionRe: isCover ? /\bresume\b|\bcv\b/i : /\bcover\s*letter\b/i,
-							fileName: outcome.valueApplied,
-						});
-					}
-					if (hasMatchingChip) {
+					if (
+						hasVerifiedFileAttachmentChip(
+							doc,
+							fileAudit?.container,
+							fileAudit?.section,
+							outcome.valueApplied,
+						)
+					) {
 						continue;
 					}
 				}
@@ -3084,6 +3324,37 @@ export async function fillForm(
 			if (!outcome.attentionReason) {
 				outcome.attentionReason = "needs_manual";
 			}
+			recordAuditedManualFailure(outcome, origField, postField);
+			continue;
+		}
+
+		if (origField.kind === "file" && outcome.valueApplied) {
+			const readbackMatches =
+				postField.filled &&
+				valuesMatchAfterFill(outcome.valueApplied, postField.currentValue, "file");
+			if (readbackMatches) {
+				continue;
+			}
+			const fileAudit = fileUploadAuditByFieldId.get(origField.fieldId);
+			const postEl = postField.selector ? queryDeepSelector(doc, postField.selector) : null;
+			const postContainer = postEl ? findAttachmentContainer(postEl) : null;
+			const hasMatchingChip =
+				hasVerifiedFileAttachmentChip(
+					doc,
+					fileAudit?.container ?? postContainer,
+					fileAudit?.section,
+					outcome.valueApplied,
+				) ||
+				(postContainer !== null &&
+					postContainer !== fileAudit?.container &&
+					hasMatchingAttachmentChipInContainer(postContainer, outcome.valueApplied));
+			if (hasMatchingChip) {
+				if (!postField.filled) {
+					verifiedMountedFilePostValues.set(postField.fieldId, outcome.valueApplied);
+				}
+				continue;
+			}
+			resetOutcome(outcome, "needs_manual", "value_mismatch");
 			recordAuditedManualFailure(outcome, origField, postField);
 			continue;
 		}
@@ -3165,15 +3436,27 @@ export async function fillForm(
 	}
 
 	const annotatedPostScan: FrameScanSummary =
-		skippedByCategoryPostFieldIds.size > 0 || reconciledSkippedCheckboxPostFieldIds.size > 0
+		skippedByCategoryPostFieldIds.size > 0 ||
+		reconciledSkippedCheckboxPostFieldIds.size > 0 ||
+		verifiedMountedFilePostValues.size > 0
 			? {
 					...postScan,
-					fields: postScan.fields.map((field) =>
-						skippedByCategoryPostFieldIds.has(field.fieldId) ||
-						reconciledSkippedCheckboxPostFieldIds.has(field.fieldId)
-							? { ...field, skippedByCategory: true }
-							: field,
-					),
+					fields: postScan.fields.map((field) => {
+						const isSkipped =
+							skippedByCategoryPostFieldIds.has(field.fieldId) ||
+							reconciledSkippedCheckboxPostFieldIds.has(field.fieldId);
+						const verifiedFileName = verifiedMountedFilePostValues.get(field.fieldId);
+						if (!isSkipped && !verifiedFileName) {
+							return field;
+						}
+						return {
+							...field,
+							...(isSkipped ? { skippedByCategory: true } : {}),
+							...(verifiedFileName
+								? { filled: true, currentValue: field.currentValue || verifiedFileName }
+								: {}),
+						};
+					}),
 				}
 			: postScan;
 

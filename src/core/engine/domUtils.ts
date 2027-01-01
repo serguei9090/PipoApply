@@ -1317,6 +1317,9 @@ export interface HasScopedAttachmentChipOptions {
 }
 
 const ATTACHMENT_FILENAME_RE = /\.(pdf|docx?|txt|rtf)$/i;
+const ATTACHMENT_HELPER_TEXT_HINT_RE =
+	/\b(?:upload|attach|example|e\.g\.|max|accept|format|allowed)\b/i;
+const ATTACHMENT_CHIP_CHROME_SELECTOR = 'button, [role="button"], svg, [aria-hidden="true"]';
 const DOCUMENT_ATTACHMENT_SECTION_RE = /\bresume\b|\bcv\b|\bcover[\s_-]*letter\b/i;
 const EXCLUDED_ATTACHMENT_BUTTON_RE = /attach|upload|google drive|dropbox|enter manually|choose/i;
 const REMOVE_ATTACHMENT_INDICATOR_RE = /remove|delete|clear|close/i;
@@ -1332,12 +1335,48 @@ interface WalkScopedAttachmentChipsOptions {
 	onMatch: (match: { chipText: string; ancestor: Element }) => boolean | undefined;
 }
 
-function readAttachmentChipFileName(node: Element): string | null {
+/**
+ * Extracts attachment chip text, preferring `data-filename` when present and otherwise
+ * collecting non-chrome text while skipping nested button, SVG, and aria-hidden descendants.
+ */
+export function extractAttachmentChipText(node: Element): string {
 	const dataFileName = node.getAttribute("data-filename")?.trim() ?? "";
-	const ownText = (node.textContent ?? "").trim();
-	const chipText =
-		dataFileName && ATTACHMENT_FILENAME_RE.test(dataFileName) ? dataFileName : ownText;
+	if (dataFileName) {
+		return dataFileName;
+	}
+	const parts: string[] = [];
+	const collect = (current: Node): void => {
+		if (current.nodeType === 3) {
+			const text = current.nodeValue ?? "";
+			if (text) {
+				parts.push(text);
+			}
+			return;
+		}
+		if (current.nodeType !== 1) {
+			return;
+		}
+		const el = current as Element;
+		if (el !== node && el.matches(ATTACHMENT_CHIP_CHROME_SELECTOR)) {
+			return;
+		}
+		for (let i = 0; i < el.childNodes.length; i += 1) {
+			const child = el.childNodes[i];
+			if (child) {
+				collect(child);
+			}
+		}
+	};
+	collect(node);
+	return parts.join("").replace(/\s+/g, " ").trim();
+}
+
+export function readAttachmentChipFileName(node: Element): string | null {
+	const dataFileName = node.getAttribute("data-filename")?.trim() ?? "";
+	const hasValidDataFileName = Boolean(dataFileName && ATTACHMENT_FILENAME_RE.test(dataFileName));
+	const chipText = hasValidDataFileName ? dataFileName : extractAttachmentChipText(node);
 	if (!chipText || chipText.length > 140) return null;
+	if (!hasValidDataFileName && ATTACHMENT_HELPER_TEXT_HINT_RE.test(chipText)) return null;
 	if (!ATTACHMENT_FILENAME_RE.test(chipText)) return null;
 	return chipText;
 }
