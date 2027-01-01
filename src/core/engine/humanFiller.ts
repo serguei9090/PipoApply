@@ -2702,7 +2702,8 @@ export async function fillForm(
 					const preFillChips = readComboboxRenderedValues(el);
 					const res = await fillCombobox(el as HTMLElement, valueToApply, {
 						timeoutMs: comboboxTimeoutMs,
-						preferFirstMatch: field.normalizedLabel.includes("location"),
+						preferFirstMatch:
+							resolvedCanonicalKey === "location" || resolvedCanonicalKey === "experienceLocation",
 						isLocationContext: isLocationField,
 						isMonthContext: isMonthField,
 						signal,

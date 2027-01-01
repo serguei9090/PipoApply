@@ -9,6 +9,7 @@ import {
 } from "../domUtils";
 import {
 	COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE,
+	NON_PERSONAL_LOCATION_EXCLUSION_RE,
 	PURE_REQUIRE_SPONSORSHIP_RE,
 	VISA_STATUS_LABEL_RE,
 	VISA_STATUS_SPONSORSHIP_EXCLUDE_RE,
@@ -72,6 +73,11 @@ export function hasNonApplicantModifier(text: string): boolean {
 	return (
 		NON_APPLICANT_MODIFIER_RE.test(normalized) || /\bpersonal\s+info\s+title\b/i.test(normalized)
 	);
+}
+
+export function hasNonPersonalLocationModifier(text: string): boolean {
+	if (!text.trim()) return false;
+	return NON_PERSONAL_LOCATION_EXCLUSION_RE.test(normalizeIdentifierTokens(text));
 }
 
 const LEGAL_CONSENT_CHECKBOX_RE =
@@ -148,6 +154,12 @@ export function validateCanonicalKeyForField(
 		) {
 			return null;
 		}
+	}
+	if (
+		(key === "location" || key === "experienceLocation") &&
+		hasNonPersonalLocationModifier(identityText)
+	) {
+		return null;
 	}
 	return key;
 }
