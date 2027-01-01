@@ -335,8 +335,9 @@ function findRemountedFileInput(
 	originalName: string | null,
 ): HTMLInputElement | null {
 	if (container?.isConnected) {
-		const candidates = Array.from(
-			container.querySelectorAll<HTMLInputElement>('input[type="file"]:not([disabled])'),
+		const candidates = queryDeepSelectorAll<HTMLInputElement>(
+			container,
+			'input[type="file"]:not([disabled])',
 		);
 		if (originalId) {
 			const byId = candidates.find((el) => el.id === originalId);
@@ -369,7 +370,7 @@ function findRemountedFileInput(
 function resolveDropzoneEventTarget(input: HTMLInputElement): Element {
 	const container = findAttachmentContainer(input);
 	if (container) {
-		const dropzone = container.querySelector(DROPZONE_TARGET_SELECTOR);
+		const dropzone = queryDeepSelector(container, DROPZONE_TARGET_SELECTOR);
 		if (dropzone && !dropzone.contains(input)) {
 			return dropzone;
 		}
@@ -454,7 +455,8 @@ export async function replaceOrAttachFile(
 			matchesSameChip ||
 			chipTexts.some((text) => /\.(?:pdf|docx?|txt|rtf)\b/i.test(text));
 		if (hasOtherFile) {
-			const removeBtn = container.querySelector<HTMLElement>(
+			const removeBtn = queryDeepSelector<HTMLElement>(
+				container,
 				'button[aria-label*="remove" i], button[aria-label*="delete" i], button[aria-label*="clear" i], .remove-attachment, [class*="remove"]',
 			);
 			if (removeBtn) {
