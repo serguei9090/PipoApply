@@ -92,6 +92,9 @@ export const VISA_STATUS_LABEL_RE =
 
 export const VISA_STATUS_SPONSORSHIP_EXCLUDE_RE = /\bsponsorship\b/i;
 
+export const NON_PERSONAL_LOCATION_EXCLUSION_RE =
+	/\b(?:prefer|desir|relocat|office(?:s)?\b|headquarter(?:s|ed)?\b|campus(?:es)?\b|hub(?:s)?\b|branch(?:es)?\b|remote(?:ly)?\b|hybrid\b|on[\s_-]*site\b|in[\s_-]*person\b|work[\s_-]*arrangement(?:s)?\b|applying[\s_-]*for\b)/i;
+
 const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	{ key: "resumeFile", pattern: /\b(resume|cv|curriculum\s+vitae)\b/i, kinds: ["file"] },
 	{
@@ -213,7 +216,7 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 	{
 		key: "experienceLocation",
 		pattern: /\b((?:role|work|job|company|employment)[\s_-]*location)\b/i,
-		exclude: /\b(prefer|relocat|remote|hybrid|onsite)\b/i,
+		exclude: NON_PERSONAL_LOCATION_EXCLUSION_RE,
 	},
 	{
 		key: "experienceStartDate",
@@ -317,6 +320,7 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 		key: "location",
 		pattern:
 			/(?:^|[^a-z0-9])location(?:$|[^a-z0-9])|\bwhere[\s_-]*are[\s_-]*you[\s_-]*(?:currently[\s_-]*)?located\b/i,
+		exclude: NON_PERSONAL_LOCATION_EXCLUSION_RE,
 	},
 ];
 

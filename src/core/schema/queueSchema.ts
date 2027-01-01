@@ -26,6 +26,7 @@ export const QueueItemSchema = z.object({
 	status: QueueItemStatusSchema.default("pending"),
 	reason: z.string().default(""),
 	needsUserCheckKind: NeedsUserCheckKindSchema.optional(),
+	hasCompletedFill: z.boolean().default(false),
 	updatedAt: z.string(),
 });
 

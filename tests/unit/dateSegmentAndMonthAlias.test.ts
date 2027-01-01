@@ -804,4 +804,147 @@ describe("month inputs, dictionary & noticePeriod date formatting, and timezone-
 		expect(result.outcomes[0]?.status).toBe("filled");
 		expect(result.filledCount).toBe(1);
 	});
+
+	test("fillForm passes immediate readback and post-fill audit when date-canonical <input type='text'> masks reformat 2023-05", async () => {
+		const maskedFormats = ["05/2023", "May 2023", "05-2023"] as const;
+
+		for (const formatted of maskedFormats) {
+			const win = new Window({ url: GENERIC_URL });
+			try {
+				win.document.write(`
+					<form>
+						<label for="exp-start">Experience Start Date *</label>
+						<input id="exp-start" name="experience_start_date" type="text" placeholder="MM/YYYY" required />
+
+						<label for="exp-end">Experience End Date</label>
+						<input id="exp-end" name="experience_end_date" type="text" />
+					</form>
+				`);
+				const doc = win.document as unknown as Document;
+				const startInput = doc.getElementById("exp-start") as HTMLInputElement;
+				startInput.addEventListener("input", () => {
+					startInput.value = formatted;
+				});
+
+				const profile = CandidateProfileSchema.parse({
+					personal: {
+						firstName: "Ada",
+						lastName: "Lovelace",
+						fullName: "Ada Lovelace",
+						email: "ada@example.com",
+					},
+					experience: [
+						{
+							id: "exp-1",
+							company: "Analytical Engines Inc",
+							title: "Principal Engineer",
+							location: "London",
+							startDate: "2023-05",
+							endDate: "Present",
+							current: false,
+							summary: "Designed algorithms.",
+							bullets: [],
+						},
+					],
+				});
+
+				const result = await fillForm(doc, GENERIC_URL, {
+					profile,
+					delayRangeMs: [0, 0],
+					applyHighlights: false,
+				});
+
+				expect(startInput.value).toBe(formatted);
+				expect((doc.getElementById("exp-end") as HTMLInputElement).value).toBe("Present");
+				expect(result.outcomes.find((o) => o.label.includes("Start Date"))?.status).toBe("filled");
+				expect(result.outcomes.find((o) => o.label.includes("End Date"))?.status).toBe("filled");
+				expect(result.filledCount).toBe(2);
+				expect(result.missingFields).toHaveLength(0);
+				expect(result.completionStatus).toBe("complete");
+			} finally {
+				await win.close();
+			}
+		}
+	});
+
+	test("fillForm flags value_mismatch when masked date text input mutates to a different month/year or when plain text input reformats a date-like string", async () => {
+		const win = new Window({ url: GENERIC_URL });
+		try {
+			win.document.write(`
+				<form>
+					<label for="exp-start">Experience Start Date *</label>
+					<input id="exp-start" name="experience_start_date" type="text" placeholder="MM/YYYY" required />
+
+					<label for="custom-code">Reference Code *</label>
+					<input id="custom-code" name="reference_code" type="text" required />
+				</form>
+			`);
+			const doc = win.document as unknown as Document;
+			const startInput = doc.getElementById("exp-start") as HTMLInputElement;
+			const codeInput = doc.getElementById("custom-code") as HTMLInputElement;
+
+			// Mutate masked date to a different month
+			startInput.addEventListener("input", () => {
+				startInput.value = "06/2023";
+			});
+			// Plain non-date text input must keep strict string matching
+			codeInput.addEventListener("input", () => {
+				codeInput.value = "05/2023";
+			});
+
+			const profile = CandidateProfileSchema.parse({
+				personal: {
+					firstName: "Ada",
+					lastName: "Lovelace",
+					fullName: "Ada Lovelace",
+					email: "ada@example.com",
+				},
+				experience: [
+					{
+						id: "exp-1",
+						company: "Analytical Engines Inc",
+						title: "Principal Engineer",
+						location: "London",
+						startDate: "2023-05",
+						endDate: "2024-05",
+						current: false,
+						summary: "",
+						bullets: [],
+					},
+				],
+			});
+
+			const dictionary: DictionaryEntry[] = [
+				{
+					id: "dict-ref-code",
+					normalizedLabel: "reference code",
+					keywords: ["reference", "code"],
+					answerValue: "2023-05",
+					fieldType: "text",
+					createdAt: "2026-01-01T00:00:00Z",
+					usageCount: 1,
+				},
+			];
+
+			const result = await fillForm(doc, GENERIC_URL, {
+				profile,
+				dictionary,
+				delayRangeMs: [0, 0],
+				applyHighlights: false,
+			});
+
+			const startOutcome = result.outcomes.find((o) => o.label.includes("Start Date"));
+			const codeOutcome = result.outcomes.find((o) => o.label.includes("Reference Code"));
+
+			expect(startOutcome?.status).toBe("needs_manual");
+			expect(startOutcome?.attentionReason).toBe("value_mismatch");
+			expect(codeOutcome?.status).toBe("needs_manual");
+			expect(codeOutcome?.attentionReason).toBe("value_mismatch");
+			expect(result.filledCount).toBe(0);
+			expect(result.missingFields.map((f) => f.id)).toContain("exp-start");
+			expect(result.missingFields.map((f) => f.id)).toContain("custom-code");
+		} finally {
+			await win.close();
+		}
+	});
 });

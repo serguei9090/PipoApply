@@ -30,6 +30,7 @@ Message schemas and inferred types reside in `protocol.ts`, and pure scan/gate/r
   - `protocol.ts:AggregatorRescoreMessageSchema` (`AGGREGATOR_RESCORE`)
   - `protocol.ts:ShowStatusNoticeMessageSchema` (`SHOW_STATUS_NOTICE`)
   - `protocol.ts:SyncTabGateStateMessageSchema` / `SyncTabGateStateMessage` (`SYNC_TAB_GATE_STATE`) — includes optional `frameId` and `topFrameGate` for authoritative Side Panel gate synchronization
+  - `protocol.ts:SyncElectedFrameMessageSchema` / `SyncElectedFrameMessage` (`SYNC_ELECTED_FRAME`) — background-authoritative elected-frame broadcast carrying `tabId`, merged `FrameScanSummary`, optional `topFrameGate`, optional `editedFieldId`, and optional undo metadata (`canUndo`, `undoableFieldCount`)
   - `protocol.ts:GetTabCategoryOverridesMessageSchema` (`GET_TAB_CATEGORY_OVERRIDES`)
   - `protocol.ts:SetTabCategoryOverridesMessageSchema` (`SET_TAB_CATEGORY_OVERRIDES`)
   - `protocol.ts:SyncTabCategoryOverridesMessageSchema` / `SyncTabCategoryOverridesMessage` (`SYNC_TAB_CATEGORY_OVERRIDES`)

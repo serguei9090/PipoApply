@@ -17,6 +17,7 @@ export {
 	computeCooldownMs,
 	createTabQueueEngine,
 	DEFAULT_TAB_TIMEOUT_MS,
+	type MarkTabNeedsUserCheckOptions,
 	MAX_COOLDOWN_MS,
 	MIN_COOLDOWN_MS,
 	QUEUE_ALARM_NAME,

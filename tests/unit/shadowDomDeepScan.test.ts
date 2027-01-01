@@ -7,6 +7,7 @@ import {
 	bamboohrAdapter,
 	captureFieldSnapshot,
 	clearFieldHighlightForElement,
+	createCompositeComboboxDescriptor,
 	createDeepDomScanContext,
 	detectAdapter,
 	detectCaptchaOrLoginWall,
@@ -18,9 +19,13 @@ import {
 	getVisibleText,
 	greenhouseAdapter,
 	icimsAdapter,
+	isComboboxElement,
 	leverAdapter,
 	querySelectorInRoots,
+	readComboboxValue,
+	readFieldValue,
 	readRadioGroupValue,
+	replaceOrAttachFile,
 	resolveHighlightTarget,
 	ripplingAdapter,
 	selectRadioOption,
@@ -31,6 +36,11 @@ import {
 	workableAdapter,
 	workdayAdapter,
 } from "../../src/core/engine";
+import {
+	findAttachmentContainer,
+	getExplicitAttachmentChipNames,
+	readComboboxRenderedValues,
+} from "../../src/core/engine/domDistiller";
 import { CandidateProfileSchema, ExtensionSettingsSchema } from "../../src/core/schema";
 import { localStore } from "../../src/core/storage";
 
@@ -821,5 +831,255 @@ describe("Shadow-aware confirmationWatcher, domDistiller, comboboxFiller, and fi
 
 		clearFieldHighlightForElement(fileInput);
 		expect(fileWrapper.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+	});
+});
+
+describe("Shadow-piercing attachment and composite combobox paths", () => {
+	test("findAttachmentContainer, getExplicitAttachmentChipNames, and readFieldValue pierce open ShadowRoot boundaries", () => {
+		const url = "https://careers.acme.example/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<div id="resume-upload" class="upload-field">
+					<label>Resume</label>
+					<div id="file-input-host"></div>
+					<div id="chip-host"></div>
+				</div>
+			</body></html>
+		`);
+		win.document.close();
+
+		const doc = win.document as unknown as Document;
+		const uploadField = doc.getElementById("resume-upload") as HTMLElement;
+
+		const inputHost = doc.getElementById("file-input-host") as HTMLElement;
+		const inputShadow = inputHost.attachShadow({ mode: "open" });
+		inputShadow.innerHTML = `<input id="shadow-resume" type="file" accept=".pdf" />`;
+		const fileInput = inputShadow.querySelector("#shadow-resume") as HTMLInputElement;
+
+		const chipHost = doc.getElementById("chip-host") as HTMLElement;
+		const chipShadow = chipHost.attachShadow({ mode: "open" });
+		chipShadow.innerHTML = `
+			<div class="file-chip" data-filename="ada_resume.pdf">ada_resume.pdf</div>
+			<span class="help-text">Upload PDF or DOCX max 5MB</span>
+		`;
+
+		expect(findAttachmentContainer(fileInput)).toBe(uploadField);
+		expect(getExplicitAttachmentChipNames(uploadField)).toContain("ada_resume.pdf");
+		expect(readFieldValue(fileInput, { kind: "file", doc })).toBe("ada_resume.pdf");
+
+		const summary = distillDom(doc, url);
+		expect(summary.fieldCount).toBe(1);
+		expect(summary.fields[0]?.kind).toBe("file");
+		expect(summary.fields[0]?.filled).toBe(true);
+		expect(summary.fields[0]?.currentValue).toBe("ada_resume.pdf");
+	});
+
+	test("replaceOrAttachFile finds shadow-hosted chips, remove buttons, and dropzone targets", async () => {
+		const url = "https://careers.acme.example/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<div id="resume-upload" class="upload-field">
+					<div id="widget-host"></div>
+				</div>
+			</body></html>
+		`);
+		win.document.close();
+
+		const doc = win.document as unknown as Document;
+		const widgetHost = doc.getElementById("widget-host") as HTMLElement;
+		const widgetShadow = widgetHost.attachShadow({ mode: "open" });
+		widgetShadow.innerHTML = `
+			<div id="shadow-dropzone" class="resume-dropzone">Drop resume here</div>
+			<input id="shadow-file" type="file" accept=".pdf" />
+			<div id="chip-wrap" class="file-chip" data-filename="old_resume.pdf">
+				<span>old_resume.pdf</span>
+				<button type="button" aria-label="Remove attachment">x</button>
+			</div>
+		`;
+
+		const fileInput = widgetShadow.querySelector("#shadow-file") as HTMLInputElement;
+		const dropzone = widgetShadow.querySelector("#shadow-dropzone") as HTMLElement;
+		const removeBtn = widgetShadow.querySelector(
+			'button[aria-label="Remove attachment"]',
+		) as HTMLButtonElement;
+		const chipWrap = widgetShadow.querySelector("#chip-wrap") as HTMLElement;
+
+		let removed = false;
+		removeBtn.addEventListener("click", () => {
+			removed = true;
+			chipWrap.remove();
+		});
+
+		const dropEvents: string[] = [];
+		for (const eventName of ["dragenter", "dragover", "drop"]) {
+			dropzone.addEventListener(eventName, () => {
+				dropEvents.push(eventName);
+			});
+		}
+
+		const pdfBase64 = btoa("%PDF-1.4\n%shadow-test\n");
+		const alreadySameResult = await replaceOrAttachFile(fileInput, {
+			fileName: "old_resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [pdfBase64],
+		});
+		expect(alreadySameResult).toBe("already_same");
+		expect(removed).toBe(false);
+
+		const replacedResult = await replaceOrAttachFile(fileInput, {
+			fileName: "new_resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [pdfBase64],
+		});
+		expect(replacedResult).toBe("attached");
+		expect(removed).toBe(true);
+		expect(dropEvents).toEqual(["dragenter", "dragover", "drop"]);
+		expect(fileInput.files?.[0]?.name).toBe("new_resume.pdf");
+	});
+
+	test("createCompositeComboboxDescriptor and distillDom resolve shadow-hosted inner inputs without duplicate fields", () => {
+		const url = "https://careers.acme.example/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form>
+					<label id="country-label">Country</label>
+					<div id="country-combobox" role="combobox" aria-labelledby="country-label" aria-expanded="false"></div>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+
+		const doc = win.document as unknown as Document;
+		const host = doc.getElementById("country-combobox") as HTMLElement;
+		const shadow = host.attachShadow({ mode: "open" });
+		shadow.innerHTML = `<input id="country-inner-input" type="text" placeholder="Select country..." value="Canada" />`;
+
+		const innerInput = shadow.querySelector("#country-inner-input") as HTMLInputElement;
+		const descriptor = createCompositeComboboxDescriptor(host);
+		expect(descriptor.isComposite).toBe(true);
+		expect(descriptor.innerInput).toBe(innerInput);
+		expect(isComboboxElement(innerInput)).toBe(true);
+		expect(readComboboxValue(host)).toBe("Canada");
+		expect(readComboboxValue(innerInput)).toBe("Canada");
+
+		const summary = distillDom(doc, url);
+		expect(summary.fieldCount).toBe(1);
+		expect(summary.fields[0]?.kind).toBe("combobox");
+		expect(summary.fields[0]?.label).toBe("Country");
+		expect(summary.fields[0]?.currentValue).toBe("Canada");
+		expect(summary.fields.filter((f) => f.kind === "text")).toHaveLength(0);
+	});
+
+	test("readComboboxRenderedValues and readComboboxValue read shadow-hosted chips and deduplicate cross-shadow nested matches", () => {
+		const url = "https://careers.acme.example/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<div id="wd-multi" data-automation-id="multiselectInputContainer">
+					<div id="wd-input-host"></div>
+					<div id="wd-pills-host"></div>
+				</div>
+				<div id="rs-container" class="select__control">
+					<div id="rs-host" role="combobox"></div>
+					<div id="rs-val-host"></div>
+				</div>
+			</body></html>
+		`);
+		win.document.close();
+
+		const doc = win.document as unknown as Document;
+
+		// Workday multiselect container with shadow-hosted input and nested cross-shadow chip
+		const wdInputHost = doc.getElementById("wd-input-host") as HTMLElement;
+		const wdInputShadow = wdInputHost.attachShadow({ mode: "open" });
+		wdInputShadow.innerHTML = `<input id="wd-cb" role="combobox" type="text" />`;
+		const wdCombobox = wdInputShadow.querySelector("#wd-cb") as HTMLInputElement;
+
+		const wdPillsHost = doc.getElementById("wd-pills-host") as HTMLElement;
+		const wdPillsShadow = wdPillsHost.attachShadow({ mode: "open" });
+		wdPillsShadow.innerHTML = `
+			<div id="outer-pill" data-automation-id="selectedItem">TypeScript<span id="nested-pill-host"></span></div>
+			<div data-automation-id="selectedItem">React</div>
+		`;
+		const nestedPillHost = wdPillsShadow.querySelector("#nested-pill-host") as HTMLElement;
+		const nestedPillShadow = nestedPillHost.attachShadow({ mode: "open" });
+		nestedPillShadow.innerHTML = `<span data-automation-id="selectedItem">TypeScript</span>`;
+
+		expect(readComboboxRenderedValues(wdCombobox)).toEqual(["TypeScript", "React"]);
+		expect(readComboboxValue(wdCombobox)).toBe("TypeScript, React");
+
+		// React-Select style container with shadow-hosted single-value chip
+		const rsHost = doc.getElementById("rs-host") as HTMLElement;
+		const rsValHost = doc.getElementById("rs-val-host") as HTMLElement;
+		const rsValShadow = rsValHost.attachShadow({ mode: "open" });
+		rsValShadow.innerHTML = `<div class="select__single-value">United States</div>`;
+
+		expect(readComboboxRenderedValues(rsHost)).toEqual(["United States"]);
+		expect(readComboboxValue(rsHost)).toBe("United States");
+	});
+
+	test("fillCombobox resolves shadow-hosted search input inside controlled target and selects matching option", async () => {
+		const url = "https://careers.acme.example/apply";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<button id="combo-trigger" type="button" role="combobox" aria-controls="portal-listbox" aria-expanded="false">Select location</button>
+				<div id="portal-wrapper">
+					<div id="portal-search-host"></div>
+					<div id="portal-listbox" role="listbox" style="display: none;"></div>
+				</div>
+			</body></html>
+		`);
+		win.document.close();
+
+		const doc = win.document as unknown as Document;
+		const trigger = doc.getElementById("combo-trigger") as HTMLElement;
+		const searchHost = doc.getElementById("portal-search-host") as HTMLElement;
+		const searchShadow = searchHost.attachShadow({ mode: "open" });
+		searchShadow.innerHTML = `<input id="shadow-portal-search" type="text" style="display: none;" />`;
+		const searchInput = searchShadow.querySelector("#shadow-portal-search") as HTMLInputElement;
+		const listbox = doc.getElementById("portal-listbox") as HTMLElement;
+
+		const allOptions = ["Austin, TX", "San Francisco, CA", "Seattle, WA"];
+		const renderOptions = (filter: string) => {
+			listbox.innerHTML = "";
+			const filtered = allOptions.filter((opt) =>
+				opt.toLowerCase().includes(filter.trim().toLowerCase()),
+			);
+			for (const text of filtered) {
+				const opt = doc.createElement("div");
+				opt.setAttribute("role", "option");
+				opt.textContent = text;
+				opt.addEventListener("click", () => {
+					trigger.textContent = text;
+					trigger.setAttribute("aria-expanded", "false");
+					listbox.style.display = "none";
+					searchInput.style.display = "none";
+				});
+				listbox.appendChild(opt);
+			}
+		};
+
+		trigger.addEventListener("click", () => {
+			trigger.setAttribute("aria-expanded", "true");
+			searchInput.style.display = "block";
+			listbox.style.display = "block";
+			renderOptions("");
+		});
+
+		const typedValues: string[] = [];
+		searchInput.addEventListener("input", () => {
+			typedValues.push(searchInput.value);
+			renderOptions(searchInput.value);
+		});
+
+		const result = await fillCombobox(trigger, "San Francisco, CA", { timeoutMs: 400 });
+		expect(result.status).toBe("filled");
+		expect(result.matchedText).toBe("San Francisco, CA");
+		expect(typedValues.length).toBeGreaterThan(0);
+		expect(trigger.textContent).toBe("San Francisco, CA");
 	});
 });
