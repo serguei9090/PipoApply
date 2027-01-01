@@ -19,7 +19,15 @@ import {
 	resolveMappedCanonicalKey,
 } from "../../src/core/engine/adapters/adapterUtils";
 import type { FieldIdentity } from "../../src/core/engine/adapters/types";
-import { isElementVisible } from "../../src/core/engine/domUtils";
+import {
+	getExplicitAttachmentChipNames,
+	readAttachmentChipFileName as readDistillerAttachmentChipFileName,
+} from "../../src/core/engine/domDistiller";
+import {
+	extractAttachmentChipText,
+	isElementVisible,
+	readAttachmentChipFileName as readDomUtilsAttachmentChipFileName,
+} from "../../src/core/engine/domUtils";
 import { replaceOrAttachFile } from "../../src/core/engine/humanFiller";
 import { CandidateProfileSchema } from "../../src/core/schema";
 
@@ -347,6 +355,222 @@ describe("replaceOrAttachFile, attachPdfFromBase64, and fillForm forceReplace fo
 
 		expect(res).toBe("failed");
 		expect(photoInput.files?.length ?? 0).toBe(0);
+	});
+
+	test("readAttachmentChipFileName in domDistiller.ts and domUtils.ts strips nested remove button chrome", () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<form>
+					<div class="upload-field" id="chip-x-container">
+						<input id="resume_x" type="file" />
+						<div class="file-chip" id="chip-x">
+							<svg aria-hidden="true"><title>PDF</title></svg>
+							<span>Jane_Doe_Resume.pdf</span>
+							<button type="button">×</button>
+						</div>
+					</div>
+					<div class="upload-field" id="chip-remove-container">
+						<input id="resume_remove" type="file" />
+						<div class="file-chip" id="chip-remove">
+							Jane_Doe_Resume.pdf
+							<span role="button">Remove</span>
+							<span aria-hidden="true">×</span>
+						</div>
+					</div>
+					<div class="upload-field" id="chip-data-container">
+						<input id="resume_data" type="file" />
+						<div class="file-chip" id="chip-data" data-filename="Jane_Doe_Resume.pdf">
+							Jane_Doe... <button type="button">Remove</button>
+						</div>
+					</div>
+					<div class="upload-field" id="helper-container">
+						<input id="resume_helper" type="file" />
+						<p class="file-name help-text" id="helper-text">Upload your resume (e.g. Jane_Doe_Resume.pdf)</p>
+					</div>
+				</form>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+
+		const chipX = doc.getElementById("chip-x") as Element;
+		const chipRemove = doc.getElementById("chip-remove") as Element;
+		const chipData = doc.getElementById("chip-data") as Element;
+		const helperText = doc.getElementById("helper-text") as Element;
+
+		expect(extractAttachmentChipText(chipX)).toBe("Jane_Doe_Resume.pdf");
+		expect(extractAttachmentChipText(chipRemove)).toBe("Jane_Doe_Resume.pdf");
+		expect(extractAttachmentChipText(chipData)).toBe("Jane_Doe_Resume.pdf");
+
+		expect(readDomUtilsAttachmentChipFileName(chipX)).toBe("Jane_Doe_Resume.pdf");
+		expect(readDomUtilsAttachmentChipFileName(chipRemove)).toBe("Jane_Doe_Resume.pdf");
+		expect(readDomUtilsAttachmentChipFileName(chipData)).toBe("Jane_Doe_Resume.pdf");
+		expect(readDomUtilsAttachmentChipFileName(helperText)).toBeNull();
+
+		expect(readDistillerAttachmentChipFileName(doc.getElementById("resume_x") as Element)).toBe(
+			"Jane_Doe_Resume.pdf",
+		);
+		expect(
+			readDistillerAttachmentChipFileName(doc.getElementById("resume_remove") as Element),
+		).toBe("Jane_Doe_Resume.pdf");
+		expect(readDistillerAttachmentChipFileName(doc.getElementById("resume_data") as Element)).toBe(
+			"Jane_Doe_Resume.pdf",
+		);
+		expect(
+			readDistillerAttachmentChipFileName(doc.getElementById("resume_helper") as Element),
+		).toBe("");
+
+		expect(
+			getExplicitAttachmentChipNames(doc.getElementById("chip-remove-container") as Element),
+		).toEqual(["jane_doe_resume.pdf"]);
+		expect(
+			getExplicitAttachmentChipNames(doc.getElementById("helper-container") as Element),
+		).toEqual([]);
+	});
+
+	test("attachPdfFromBase64 returns true when change handler renders a matching chip and clears input.files synchronously", () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<div class="upload-field" id="upload-box">
+					<input id="resume_sync_reset" type="file" />
+					<div id="chip-slot"></div>
+				</div>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("resume_sync_reset") as HTMLInputElement;
+		const chipSlot = doc.getElementById("chip-slot") as HTMLElement;
+
+		let seenFileName = "";
+		input.addEventListener("change", () => {
+			seenFileName = input.files?.[0]?.name ?? "";
+			chipSlot.innerHTML = `<div class="file-chip"><span>${seenFileName}</span><button type="button">Remove</button></div>`;
+			input.files = new win.DataTransfer().files as unknown as FileList;
+		});
+
+		const ok = attachPdfFromBase64(input, {
+			fileName: "Jane_Doe_Resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [SAMPLE_PDF_BASE64],
+		});
+
+		expect(seenFileName).toBe("Jane_Doe_Resume.pdf");
+		expect(input.files?.length ?? 0).toBe(0);
+		expect(ok).toBe(true);
+	});
+
+	test("attachPdfFromBase64 returns false when change handler clears input.files and renders no matching chip or only helper text", () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		win.document.write(`
+			<html><body>
+				<div class="upload-field" id="upload-box">
+					<input id="resume_rejected" type="file" />
+					<p class="help-text">Accepted format: Jane_Doe_Resume.pdf</p>
+				</div>
+			</body></html>
+		`);
+		win.document.close();
+		const doc = win.document as unknown as Document;
+		const input = doc.getElementById("resume_rejected") as HTMLInputElement;
+
+		input.addEventListener("change", () => {
+			input.files = new win.DataTransfer().files as unknown as FileList;
+		});
+
+		const ok = attachPdfFromBase64(input, {
+			fileName: "Jane_Doe_Resume.pdf",
+			mimeType: "application/pdf",
+			base64Chunks: [SAMPLE_PDF_BASE64],
+		});
+
+		expect(ok).toBe(false);
+	});
+
+	test("replaceOrAttachFile returns attached when change clears input.files synchronously and renders chip asynchronously within settle window", async () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		try {
+			win.document.write(`
+				<html><body>
+					<div class="upload-field" id="resume-section">
+						<label for="resume_async_reset">Resume/CV</label>
+						<input id="resume_async_reset" name="resume" type="file" />
+						<div id="chip-slot"></div>
+					</div>
+				</body></html>
+			`);
+			win.document.close();
+			const doc = win.document as unknown as Document;
+			const input = doc.getElementById("resume_async_reset") as HTMLInputElement;
+			const chipSlot = doc.getElementById("chip-slot") as HTMLElement;
+
+			input.addEventListener("change", () => {
+				const name = input.files?.[0]?.name ?? "";
+				input.files = new win.DataTransfer().files as unknown as FileList;
+				setTimeout(() => {
+					chipSlot.innerHTML = `<div class="file-chip"><span>${name}</span><button type="button">×</button></div>`;
+				}, 25);
+			});
+
+			const res = await replaceOrAttachFile(input, {
+				fileName: "Jane_Doe_Resume.pdf",
+				mimeType: "application/pdf",
+				base64Chunks: [SAMPLE_PDF_BASE64],
+			});
+
+			expect(res).toBe("attached");
+			expect(input.files?.length ?? 0).toBe(0);
+		} finally {
+			await win.close();
+		}
+	});
+
+	test("replaceOrAttachFile returns failed when input.files is cleared and no matching chip appears or AbortSignal aborts", async () => {
+		const win = new Window({ url: "https://example.com/apply" });
+		try {
+			win.document.write(`
+				<html><body>
+					<div class="upload-field">
+						<label for="resume_fail">Resume</label>
+						<input id="resume_fail" name="resume" type="file" />
+						<div class="file-chip"><span>Different_File.pdf</span><button type="button">Remove</button></div>
+					</div>
+				</body></html>
+			`);
+			win.document.close();
+			const doc = win.document as unknown as Document;
+			const input = doc.getElementById("resume_fail") as HTMLInputElement;
+
+			input.addEventListener("change", () => {
+				input.files = new win.DataTransfer().files as unknown as FileList;
+			});
+
+			const failedRes = await replaceOrAttachFile(input, {
+				fileName: "Jane_Doe_Resume.pdf",
+				mimeType: "application/pdf",
+				base64Chunks: [SAMPLE_PDF_BASE64],
+			});
+			expect(failedRes).toBe("failed");
+
+			const controller = new AbortController();
+			setTimeout(() => controller.abort(), 15);
+			const startedAt = Date.now();
+			const abortedRes = await replaceOrAttachFile(
+				input,
+				{
+					fileName: "Jane_Doe_Resume.pdf",
+					mimeType: "application/pdf",
+					base64Chunks: [SAMPLE_PDF_BASE64],
+				},
+				controller.signal,
+			);
+			expect(abortedRes).toBe("failed");
+			expect(Date.now() - startedAt).toBeLessThan(250);
+		} finally {
+			await win.close();
+		}
 	});
 });
 
