@@ -2848,3 +2848,109 @@ describe("unmounted file chips and cover letter overwrite cleanup", () => {
 		}
 	});
 });
+
+describe("strict numeric verification & non-numeric placeholder rejection", () => {
+	test("valuesMatchAfterFill rejects non-numeric placeholders while preserving valid currency and decimal matches", () => {
+		expect(valuesMatchAfterFill("0", "N/A", "number")).toBe(false);
+		expect(valuesMatchAfterFill("0", "MM", "number")).toBe(false);
+		expect(valuesMatchAfterFill("0", "$", "number")).toBe(false);
+		expect(valuesMatchAfterFill("N/A", "MM", "number")).toBe(false);
+		expect(valuesMatchAfterFill("0", "-", "number")).toBe(false);
+		expect(valuesMatchAfterFill("0", ".", "number")).toBe(false);
+		expect(valuesMatchAfterFill("0", "USD", "number")).toBe(false);
+		expect(valuesMatchAfterFill("5", "5 years", "number")).toBe(false);
+
+		expect(valuesMatchAfterFill("0", "0", "number")).toBe(true);
+		expect(valuesMatchAfterFill("0", "0.00", "number")).toBe(true);
+		expect(valuesMatchAfterFill("$120,000", "120000", "number")).toBe(true);
+		expect(valuesMatchAfterFill("120000", "USD 120,000", "number")).toBe(true);
+		expect(valuesMatchAfterFill("-12.5", "-12.50", "number")).toBe(true);
+		expect(valuesMatchAfterFill("-$12.50", "-12.5", "number")).toBe(true);
+	});
+
+	test("fillForm flags numeric and split-date fields displaying non-numeric placeholders as value_mismatch", async () => {
+		const url = "https://careers.example.com/apply/numeric-placeholder";
+		const win = new Window({ url });
+		try {
+			win.document.write(`
+				<html><body>
+					<form>
+						<label for="years_exp">Years of Experience *</label>
+						<input id="years_exp" name="years_experience" type="text" inputmode="numeric" required />
+
+						<label for="exp_month">Start Month *</label>
+						<input id="exp_month" name="experience_start_month" type="text" placeholder="MM" required />
+					</form>
+				</body></html>
+			`);
+			const doc = win.document as unknown as Document;
+			const yearsEl = doc.getElementById("years_exp") as HTMLInputElement;
+			const monthEl = doc.getElementById("exp_month") as HTMLInputElement;
+
+			// Simulate page scripts replacing filled values with non-numeric placeholders
+			yearsEl.addEventListener("input", () => {
+				yearsEl.value = "N/A";
+			});
+			monthEl.addEventListener("blur", () => {
+				monthEl.value = "MM";
+			});
+
+			const dict: DictionaryEntry[] = [
+				{
+					id: "d-years-zero",
+					normalizedLabel: "years of experience",
+					keywords: ["years", "experience"],
+					answerValue: "0",
+					fieldType: "number",
+					createdAt: "2026-12-15T00:00:00Z",
+					usageCount: 1,
+				},
+			];
+
+			const profile = makeProfile({
+				experience: [
+					{
+						id: "exp-1",
+						company: "Acme Corp",
+						title: "Engineer",
+						location: "Remote",
+						startDate: "2023-05",
+						endDate: "Present",
+						current: true,
+						summary: "",
+						bullets: [],
+					},
+				],
+			});
+
+			const scan = distillDom(doc, url);
+			const numericSummary = {
+				...scan,
+				fields: scan.fields.map((f) =>
+					f.id === "years_exp" ? { ...f, kind: "number" as const } : f,
+				),
+			};
+
+			const result = await fillForm(doc, url, {
+				profile,
+				dictionary: dict,
+				initialSummary: numericSummary,
+				delayRangeMs: [0, 0],
+				applyHighlights: false,
+			});
+
+			const yearsOutcome = result.outcomes.find((o) => o.label.includes("Years of Experience"));
+			const monthOutcome = result.outcomes.find((o) => o.label.includes("Start Month"));
+
+			expect(yearsOutcome?.status).toBe("needs_manual");
+			expect(yearsOutcome?.attentionReason).toBe("value_mismatch");
+			expect(monthOutcome?.status).toBe("needs_manual");
+			expect(monthOutcome?.attentionReason).toBe("value_mismatch");
+			expect(result.filledCount).toBe(0);
+			expect(result.missingFields.map((f) => f.id)).toContain("years_exp");
+			expect(result.missingFields.map((f) => f.id)).toContain("exp_month");
+		} finally {
+			await win.close();
+		}
+	});
+});

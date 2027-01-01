@@ -28,6 +28,8 @@ Consumers:
 
 - **Single Source of Truth:** All UI surfaces consume design tokens from `src/styles/tokens.css` rather than duplicating palette hex values across components.
 - **Dual-Scope Compatibility:** Every theme variable is declared on both `:root` (document surfaces) and `:host` (Shadow DOM overlay), with matching `[data-theme="dark"]` and `:host([data-theme="dark"])` dark-mode selectors.
+- **Dark-Theme Selector Parity:** `[data-theme="dark"]`, `:host([data-theme="dark"])`, and `@media (prefers-color-scheme: dark)` (`:root:not([data-theme])`) maintain exact token parity and `color-scheme: dark`, enforced by `tests/unit/uiTokensAndParity.test.tsx`.
+- **WCAG 2.2 AA Contrast Thresholds:** Both Light and Dark themes enforce `>= 4.5:1` contrast for text, filled semantic buttons, and semantic soft-surface pairs (SC 1.4.3), and `>= 3.0:1` contrast for borders (`--border-strong`), focus rings (`--color-focus-ring`), and non-text UI controls (SC 1.4.11 & SC 2.4.7), enforced by `tests/unit/uiTokensAndParity.test.tsx`.
 - **Shadow DOM Sheet Order:** `ContentOverlayController` adopts `[tokensSheet, overlaySheet]` into `shadow.adoptedStyleSheets` so `tokens.css` custom properties are available to `src/entrypoints/overlay.css` component rules inside the closed Shadow DOM.
 - **Local vs. AI Visual Separation:** Deterministic local actions use `--color-primary` (Teal), while AI-assisted actions use `--color-ai` (Indigo).
 - **Accessibility:** Respects `prefers-reduced-motion: reduce` by collapsing transitions, animations, and smooth scrolling.
@@ -40,6 +42,8 @@ Consumers:
 ## Verification
 
 ```bash
+bun test tests/unit/uiTokensAndParity.test.tsx
+bun test tests/unit/scrollSafeLayout.test.tsx
 bun run lint
 bun run build:extension
 ```

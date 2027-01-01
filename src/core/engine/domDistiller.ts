@@ -15,7 +15,7 @@ import { leverAdapter } from "./adapters/lever";
 import { ripplingAdapter } from "./adapters/rippling";
 import { smartrecruitersAdapter } from "./adapters/smartrecruiters";
 import { taleoAdapter } from "./adapters/taleo";
-import type { AtsAdapter } from "./adapters/types";
+import { type AtsAdapter, OPEN_ENDED_ELIGIBLE_FIELD_KINDS } from "./adapters/types";
 import { workableAdapter } from "./adapters/workable";
 import { workdayAdapter } from "./adapters/workday";
 import {
@@ -34,10 +34,12 @@ import {
 	findElementByIdInRoot,
 	findLabelForInRoot,
 	getOpenShadowRoot,
+	getParentOrHost,
 	getTreeRoot,
 	getWindow,
 	hasDocumentAttachmentChip,
 	isElementVisible,
+	queryDeepSelector,
 	queryDeepSelectorAll,
 	queryNamedRadiosForElement,
 	querySelectorAllInRoots,
@@ -1293,7 +1295,7 @@ export function isComboboxElement(el: Element): boolean {
 	return (
 		el.getAttribute("role")?.toLowerCase() === "combobox" ||
 		el.getAttribute("aria-haspopup")?.toLowerCase() === "listbox" ||
-		el.closest('[role="combobox"], button[aria-haspopup="listbox"]') !== null
+		closestAcrossShadows(el, '[role="combobox"], button[aria-haspopup="listbox"]') !== null
 	);
 }
 
@@ -1301,19 +1303,50 @@ function resolveComboboxElement(el: Element): Element {
 	return el.getAttribute("role")?.toLowerCase() === "combobox" ||
 		el.getAttribute("aria-haspopup")?.toLowerCase() === "listbox"
 		? el
-		: (el.closest('[role="combobox"], button[aria-haspopup="listbox"]') ?? el);
+		: (closestAcrossShadows(el, '[role="combobox"], button[aria-haspopup="listbox"]') ?? el);
 }
 
 function extractChipText(node: Element): string {
 	const target = node.classList.contains("ant-select-selection-item")
-		? (node.querySelector(".ant-select-selection-item-content") ?? node)
+		? (queryDeepSelector(node, ".ant-select-selection-item-content") ?? node)
 		: node;
 	return extractTextSkippingControls(target).trim();
 }
 
+function containsAcrossShadows(ancestor: Element, descendant: Element): boolean {
+	if (ancestor.contains(descendant)) {
+		return true;
+	}
+	let current: Element | null = descendant;
+	let shadowCrossings = 0;
+	const visited = new Set<Element>();
+	while (current && !visited.has(current)) {
+		visited.add(current);
+		if (current.parentElement) {
+			current = current.parentElement;
+		} else {
+			if (shadowCrossings >= MAX_SHADOW_DOM_DEPTH) {
+				break;
+			}
+			const host = getParentOrHost(current);
+			if (!host) {
+				break;
+			}
+			shadowCrossings += 1;
+			current = host;
+		}
+		if (current === ancestor) {
+			return true;
+		}
+	}
+	return false;
+}
+
 function filterOutNestedMatches(nodes: Element[]): Element[] {
 	if (nodes.length <= 1) return nodes;
-	return nodes.filter((node) => !nodes.some((other) => other !== node && other.contains(node)));
+	return nodes.filter(
+		(node) => !nodes.some((other) => other !== node && containsAcrossShadows(other, node)),
+	);
 }
 
 /**
@@ -1325,17 +1358,15 @@ export function readComboboxRenderedValues(el: Element): string[] {
 	const multiselectContainer =
 		combobox.getAttribute("data-automation-id")?.toLowerCase() === "multiselectinputcontainer"
 			? combobox
-			: combobox.closest('[data-automation-id="multiselectInputContainer"]');
+			: closestAcrossShadows(combobox, '[data-automation-id="multiselectInputContainer"]');
 	if (multiselectContainer) {
 		const pillEls = filterOutNestedMatches(
-			Array.from(multiselectContainer.querySelectorAll(WORKDAY_MULTISELECT_CHIP_SELECTOR)),
+			queryDeepSelectorAll(multiselectContainer, WORKDAY_MULTISELECT_CHIP_SELECTOR),
 		);
 		const sourceEls =
 			pillEls.length > 0
 				? pillEls
-				: Array.from(
-						multiselectContainer.querySelectorAll('[data-automation-id="selectedItemList"] li'),
-					);
+				: queryDeepSelectorAll(multiselectContainer, '[data-automation-id="selectedItemList"] li');
 		const selectedTexts = sourceEls
 			.map((node) => extractChipText(node))
 			.filter((text) => text.length > 0 && !PLACEHOLDER_VALUE_REGEX.test(text));
@@ -1344,14 +1375,15 @@ export function readComboboxRenderedValues(el: Element): string[] {
 		}
 	}
 
+	const parent = getParentOrHost(combobox);
 	const container =
-		combobox.closest(COMBOBOX_CONTAINER_SELECTOR) ??
-		combobox.parentElement?.parentElement ??
-		combobox.parentElement;
+		closestAcrossShadows(combobox, COMBOBOX_CONTAINER_SELECTOR) ??
+		(parent ? getParentOrHost(parent) : null) ??
+		parent;
 	if (!container) return [];
 
 	const valueEls = filterOutNestedMatches(
-		Array.from(container.querySelectorAll(COMBOBOX_VALUE_CHIP_SELECTOR)),
+		queryDeepSelectorAll(container, COMBOBOX_VALUE_CHIP_SELECTOR),
 	);
 	return valueEls
 		.map((node) => extractChipText(node))
@@ -1387,7 +1419,7 @@ export function readComboboxValue(el: Element, options?: ReadComboboxValueOption
 
 	const innerInput =
 		createCompositeComboboxDescriptor(combobox, options?.visibilityCache).innerInput ??
-		combobox.querySelector<HTMLInputElement>(COMPOSITE_COMBOBOX_INPUT_SELECTOR);
+		queryDeepSelector<HTMLInputElement>(combobox, COMPOSITE_COMBOBOX_INPUT_SELECTOR);
 	if (innerInput && typeof innerInput.value === "string") {
 		const val = innerInput.value.trim();
 		if (val && (!filterInputPlaceholder || !PLACEHOLDER_VALUE_REGEX.test(val))) {
@@ -1512,14 +1544,12 @@ const HELPER_TEXT_HINT_RE = /\b(?:upload|attach|example|e\.g\.|max|accept|format
 const ATTACHMENT_FILENAME_EXT_RE = /\.(?:pdf|docx?|txt|rtf)\b/i;
 
 export function findAttachmentContainer(el: Element): Element | null {
-	return el.closest(ATTACHMENT_CONTAINER_SELECTOR) ?? el.parentElement;
+	return closestAcrossShadows(el, ATTACHMENT_CONTAINER_SELECTOR) ?? getParentOrHost(el);
 }
 
 export function getExplicitAttachmentChipNames(container: Element): string[] {
 	const names: string[] = [];
-	for (const chip of Array.from(
-		container.querySelectorAll<HTMLElement>(ATTACHMENT_CHIP_SELECTOR),
-	)) {
+	for (const chip of queryDeepSelectorAll<HTMLElement>(container, ATTACHMENT_CHIP_SELECTOR)) {
 		if (chip.matches(ATTACHMENT_CHIP_IGNORE_SELECTOR)) {
 			continue;
 		}
@@ -1539,9 +1569,7 @@ export function getExplicitAttachmentChipNames(container: Element): string[] {
 export function readAttachmentChipFileName(el: Element): string {
 	const container = findAttachmentContainer(el);
 	if (!container) return "";
-	for (const chip of Array.from(
-		container.querySelectorAll<HTMLElement>(ATTACHMENT_CHIP_SELECTOR),
-	)) {
+	for (const chip of queryDeepSelectorAll<HTMLElement>(container, ATTACHMENT_CHIP_SELECTOR)) {
 		if (chip.matches(ATTACHMENT_CHIP_IGNORE_SELECTOR)) {
 			continue;
 		}
@@ -1748,7 +1776,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		if (
 			el.tagName.toLowerCase() === "input" &&
 			kind === "text" &&
-			el.parentElement?.closest('[role="combobox"]')
+			closestAcrossShadows(getParentOrHost(el), '[role="combobox"]')
 		) {
 			continue;
 		}
@@ -1811,9 +1839,7 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 				? (index.radiosByName.get(treeRoot)?.get(groupName) ?? [el as HTMLInputElement])
 				: [el as HTMLInputElement];
 
-			const options = radios
-				.map((r) => resolveFieldLabel(r, doc, index) || r.value)
-				.filter(Boolean);
+			const options = radios.map((r) => resolveInputLabelText(r, doc, index)).filter(Boolean);
 			const currentValue = readRadioGroupValueInternal(el, doc, index);
 
 			const groupLabel = resolveNativeRadioGroupLabel(el, radios, doc, index, groupName);
@@ -1875,7 +1901,9 @@ export function distillDom(doc: Document, url: string, frameId = 0): FrameScanSu
 		});
 		const combinedText = `${label} ${name} ${id}`;
 		const isEeo = EEO_PATTERN.test(combinedText);
-		const isOpenEnded = kind === "textarea" || (!isEeo && OPEN_ENDED_PATTERN.test(label));
+		const isOpenEnded =
+			kind === "textarea" ||
+			(OPEN_ENDED_ELIGIBLE_FIELD_KINDS.has(kind) && !isEeo && OPEN_ENDED_PATTERN.test(label));
 
 		pushField({
 			el,

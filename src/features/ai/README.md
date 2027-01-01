@@ -18,6 +18,7 @@ Domain feature module for configuring optional BYOK and local LLM providers used
 - `TEST_AI_CONNECTION` requests are guarded by a monotonic request sequence so stale responses cannot overwrite newer results, reset loading state, or revert `aiProvider`.
 - Selecting `"none"` disables AI without erasing previously stored provider keys or endpoints.
 - Connection tests gracefully degrade when `chrome.runtime.sendMessage` is unavailable.
+- `AiProvidersView` renders a visually hidden polite `LiveStatus` region for `modelStatusMessage` announcing syncing, loading, and loaded model counts, while `OllamaCorsHelper` splits its announcements into separate visually hidden `LiveStatus` regions (assertive `corsAlertMessage` and polite `copyStatus`) rendered outside interactive controls rather than placing `role="alert"` on the interactive card.
 - See [`components/README.md`](./components/README.md) for detailed component-level invariants and auto-ping debounce behavior.
 
 ## Side Effects

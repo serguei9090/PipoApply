@@ -336,8 +336,9 @@ function findRemountedFileInput(
 	originalName: string | null,
 ): HTMLInputElement | null {
 	if (container?.isConnected) {
-		const candidates = Array.from(
-			container.querySelectorAll<HTMLInputElement>('input[type="file"]:not([disabled])'),
+		const candidates = queryDeepSelectorAll<HTMLInputElement>(
+			container,
+			'input[type="file"]:not([disabled])',
 		);
 		if (originalId) {
 			const byId = candidates.find((el) => el.id === originalId);
@@ -370,7 +371,7 @@ function findRemountedFileInput(
 function resolveDropzoneEventTarget(input: HTMLInputElement): Element {
 	const container = findAttachmentContainer(input);
 	if (container) {
-		const dropzone = container.querySelector(DROPZONE_TARGET_SELECTOR);
+		const dropzone = queryDeepSelector(container, DROPZONE_TARGET_SELECTOR);
 		if (dropzone && !dropzone.contains(input)) {
 			return dropzone;
 		}
@@ -477,8 +478,9 @@ function hasMatchingAttachmentChipInContainer(
 	if (explicitNames.some((text) => matchesAttachmentFileName(text, targetFileName))) {
 		return true;
 	}
-	const candidates = Array.from(
-		container.querySelectorAll<HTMLElement>(CONTAINER_CHIP_CANDIDATE_SELECTOR),
+	const candidates = queryDeepSelectorAll<HTMLElement>(
+		container,
+		CONTAINER_CHIP_CANDIDATE_SELECTOR,
 	);
 	for (const node of candidates) {
 		if (node.children.length > 2) continue;
@@ -701,7 +703,8 @@ export async function replaceOrAttachFile(
 			matchesSameChip ||
 			chipTexts.some((text) => FILE_ATTACHMENT_EXT_RE.test(text));
 		if (hasOtherFile) {
-			const removeBtn = container.querySelector<HTMLElement>(
+			const removeBtn = queryDeepSelector<HTMLElement>(
+				container,
 				'button[aria-label*="remove" i], button[aria-label*="delete" i], button[aria-label*="clear" i], .remove-attachment, [class*="remove"]',
 			);
 			if (removeBtn) {
@@ -1482,6 +1485,40 @@ export function fillCheckboxControl(
 	return { verified: false, resolvedIntent: null, isYesNoGroup: false };
 }
 
+const STRICT_NUMERIC_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+
+function parseStrictNumericValue(raw: string): number | null {
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	const normalized = trimmed
+		.replace(/^(?:USD|EUR|GBP|CAD|AUD)\s*/i, "")
+		.replace(/\s*(?:USD|EUR|GBP|CAD|AUD)$/i, "")
+		.replace(/[$€£¥,\s]/g, "");
+	if (!STRICT_NUMERIC_RE.test(normalized)) return null;
+	const parsed = Number(normalized);
+	return Number.isFinite(parsed) ? parsed : null;
+}
+
+function resolveVerificationKind(
+	fieldKind: FieldKind,
+	dateSegment: DateSegment | null,
+	isDateCanonicalKey: boolean,
+	valueToApply: string | null,
+): FieldKind {
+	if (dateSegment !== null) {
+		return fieldKind === "select" || fieldKind === "combobox" ? fieldKind : "number";
+	}
+	if (
+		fieldKind === "text" &&
+		isDateCanonicalKey &&
+		valueToApply !== null &&
+		parseProfileDate(valueToApply) !== null
+	) {
+		return "date";
+	}
+	return fieldKind;
+}
+
 export function sanitizeNumericValue(raw: string): string {
 	const trimmed = raw.trim();
 	const stripped = trimmed
@@ -1888,12 +1925,9 @@ export function valuesMatchAfterFill(
 	}
 
 	if (kind === "number") {
-		const expNum = Number(exp.replace(/[^0-9.-]/g, ""));
-		const actNum = Number(act.replace(/[^0-9.-]/g, ""));
-		if (Number.isFinite(expNum) && Number.isFinite(actNum) && expNum === actNum) {
-			return true;
-		}
-		return false;
+		const expNum = parseStrictNumericValue(exp);
+		const actNum = parseStrictNumericValue(act);
+		return expNum !== null && actNum !== null && expNum === actNum;
 	}
 
 	if (kind === "date") {
@@ -2229,7 +2263,7 @@ export async function fillForm(
 	const outcomeIndexByElement = new Map<Element, number>();
 	const yesnoFieldIds = new Set<string>();
 	const checkboxIntentByFieldId = new Map<string, boolean>();
-	const dateSegmentByFieldId = new Map<string, DateSegment>();
+	const verificationKindByFieldId = new Map<string, FieldKind>();
 	const auditMetaByFieldId = new Map<string, ValueMatchOptions>();
 	const multiselectAuditByFieldId = new Map<
 		string,
@@ -2639,6 +2673,7 @@ export async function fillForm(
 			let needsReview = false;
 			let matchedDictionaryEntryId: string | undefined;
 			let dateSegment: DateSegment | null = null;
+			let verificationKind: FieldKind = field.kind;
 
 			const canonicalKey = validateCanonicalKeyForField(
 				adapter.resolveCanonicalKey(field, el),
@@ -2726,9 +2761,6 @@ export async function fillForm(
 					: isDateCanonicalKey
 						? (adapter.resolveDateSegment?.(field, el) ?? resolveGenericDateSegment(field, el))
 						: (adapter.resolveDateSegment?.(field, el) ?? null);
-				if (dateSegment) {
-					dateSegmentByFieldId.set(field.fieldId, dateSegment);
-				}
 				if (
 					field.kind === "date" ||
 					dateSegment !== null ||
@@ -2742,6 +2774,13 @@ export async function fillForm(
 						valueToApply = formatDateForField(valueToApply, dateSegment, field.kind, htmlInputType);
 					}
 				}
+				verificationKind = resolveVerificationKind(
+					field.kind,
+					dateSegment,
+					isDateCanonicalKey,
+					valueToApply,
+				);
+				verificationKindByFieldId.set(field.fieldId, verificationKind);
 			}
 
 			if (valueToApply === null || valueToApply === "") {
@@ -2912,7 +2951,8 @@ export async function fillForm(
 					const preFillChips = readComboboxRenderedValues(el);
 					const res = await fillCombobox(el as HTMLElement, valueToApply, {
 						timeoutMs: comboboxTimeoutMs,
-						preferFirstMatch: field.normalizedLabel.includes("location"),
+						preferFirstMatch:
+							resolvedCanonicalKey === "location" || resolvedCanonicalKey === "experienceLocation",
 						isLocationContext: isLocationField,
 						isMonthContext: isMonthField,
 						signal,
@@ -3058,8 +3098,7 @@ export async function fillForm(
 					field.kind === "number" ? sanitizeNumericValue(valueToApply) : valueToApply;
 				setNativeValue(inputEl, nativeValue);
 				const domValue = inputEl.value;
-				const readbackKind: FieldKind = dateSegment ? "number" : field.kind;
-				if (valuesMatchAfterFill(nativeValue, domValue, readbackKind)) {
+				if (valuesMatchAfterFill(nativeValue, domValue, verificationKind)) {
 					recordFilledOutcome(nativeValue);
 				} else {
 					recordNeedsManualOutcome(field, "value_mismatch", el);
@@ -3361,15 +3400,7 @@ export async function fillForm(
 			continue;
 		}
 
-		const fieldDateSegment = dateSegmentByFieldId.get(origField.fieldId);
-		const auditKind: FieldKind =
-			fieldDateSegment &&
-			!(
-				fieldDateSegment === "month" &&
-				(origField.kind === "select" || origField.kind === "combobox")
-			)
-				? "number"
-				: origField.kind;
+		const auditKind: FieldKind = verificationKindByFieldId.get(origField.fieldId) ?? origField.kind;
 		const auditExpectedValue =
 			origField.kind === "checkbox" && resolvedCheckboxIntent !== undefined
 				? String(resolvedCheckboxIntent)
