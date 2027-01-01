@@ -613,6 +613,92 @@ describe("guarded heuristics & EEO exclusions", () => {
 				}),
 			),
 		).toBe("raceEthnicity");
+
+		// EEOC Race / Ethnicity checkboxes with parenthetical or non-parenthetical (Not Hispanic or Latino) qualifiers
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Race / Ethnicity: Asian (Not Hispanic or Latino)",
+					normalizedLabel: "race ethnicity asian not hispanic or latino",
+					kind: "checkbox",
+				}),
+			),
+		).toBe("raceEthnicity");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Race / Ethnicity: Black or African American (Non-Hispanic or Latino)",
+					normalizedLabel: "race ethnicity black or african american non hispanic or latino",
+					kind: "checkbox",
+				}),
+			),
+		).toBe("raceEthnicity");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Race / Ethnicity: Asian - Not Hispanic or Latino",
+					normalizedLabel: "race ethnicity asian not hispanic or latino",
+					kind: "checkbox",
+				}),
+			),
+		).toBe("raceEthnicity");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Asian (Not Hispanic or Latino)",
+					normalizedLabel: "asian not hispanic or latino",
+					name: "race",
+					kind: "checkbox",
+				}),
+			),
+		).toBe("raceEthnicity");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Asian (Not Hispanic or Latino)",
+					normalizedLabel: "asian not hispanic or latino",
+					kind: "checkbox",
+				}),
+			),
+		).toBeNull();
+
+		// Standalone Hispanic / Latino prompts and options still map to hispanicLatino
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Race / Ethnicity: Hispanic or Latino",
+					normalizedLabel: "race ethnicity hispanic or latino",
+					kind: "checkbox",
+				}),
+			),
+		).toBe("hispanicLatino");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Hispanic / Latino Ethnicity",
+					normalizedLabel: "hispanic latino ethnicity",
+					kind: "select",
+				}),
+			),
+		).toBe("hispanicLatino");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Are you Hispanic or Latino?: Not Hispanic or Latino",
+					normalizedLabel: "are you hispanic or latino not hispanic or latino",
+					kind: "checkbox",
+				}),
+			),
+		).toBe("hispanicLatino");
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "(Not Hispanic or Latino)",
+					normalizedLabel: "not hispanic or latino",
+					kind: "checkbox",
+				}),
+			),
+		).toBe("hispanicLatino");
 	});
 
 	test("resolves experience and education sub-field heuristics in generic adapter without hijacking personal location or noticePeriod", () => {

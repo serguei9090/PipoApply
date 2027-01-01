@@ -38,6 +38,7 @@ async function withDomAsync<T>(
 function makeProfile(overrides?: {
 	skills?: string[];
 	gender?: string;
+	hispanicLatino?: string;
 	raceEthnicity?: string;
 	veteranStatus?: string;
 	disabilityStatus?: string;
@@ -50,6 +51,9 @@ function makeProfile(overrides?: {
 		},
 		eeo: {
 			gender: overrides?.gender ?? "Male",
+			...(overrides?.hispanicLatino !== undefined
+				? { hispanicLatino: overrides.hispanicLatino }
+				: {}),
 			raceEthnicity: overrides?.raceEthnicity ?? "Black",
 			veteranStatus: overrides?.veteranStatus ?? "I am not a protected veteran",
 			disabilityStatus: overrides?.disabilityStatus ?? "No, I do not have a disability",
@@ -558,5 +562,61 @@ describe("fillForm multi-checkbox group sibling reconciliation", () => {
 				expect(result.missingFields.map((f) => f.selector)).toContain("#consent_required");
 			},
 		);
+	});
+
+	test("fills four-option EEOC Race / Ethnicity fieldset accurately for non-Hispanic Asian and Hispanic profiles", async () => {
+		const fieldsetHtml = `<!doctype html><html><body>
+			<form>
+				<fieldset>
+					<legend>Race / Ethnicity</legend>
+					<label><input id="race_white" type="checkbox" value="white" /> White (Not Hispanic or Latino)</label>
+					<label><input id="race_asian" type="checkbox" value="asian" /> Asian (Not Hispanic or Latino)</label>
+					<label><input id="race_black" type="checkbox" value="black" /> Black or African American (Not Hispanic or Latino)</label>
+					<label><input id="race_hispanic" type="checkbox" value="hispanic" /> Hispanic or Latino</label>
+				</fieldset>
+			</form>
+		</body></html>`;
+
+		// Non-Hispanic Asian profile: only Asian is checked; White, Black, and Hispanic remain unchecked
+		await withDomAsync(fieldsetHtml, "https://example.com/apply", async (doc) => {
+			const result = await fillForm(doc, "https://example.com/apply", {
+				profile: makeProfile({
+					hispanicLatino: "No",
+					raceEthnicity: "Asian",
+				}),
+				dictionary: [],
+				delayRangeMs: [0, 0],
+				applyHighlights: true,
+				scrollToFirstMissing: false,
+			});
+
+			expect((doc.getElementById("race_white") as HTMLInputElement).checked).toBe(false);
+			expect((doc.getElementById("race_asian") as HTMLInputElement).checked).toBe(true);
+			expect((doc.getElementById("race_black") as HTMLInputElement).checked).toBe(false);
+			expect((doc.getElementById("race_hispanic") as HTMLInputElement).checked).toBe(false);
+			expect(result.missingFields).toHaveLength(0);
+			expect(result.completionStatus).toBe("complete");
+		});
+
+		// Hispanic profile: only Hispanic or Latino is checked; White, Asian, and Black remain unchecked
+		await withDomAsync(fieldsetHtml, "https://example.com/apply", async (doc) => {
+			const result = await fillForm(doc, "https://example.com/apply", {
+				profile: makeProfile({
+					hispanicLatino: "Yes",
+					raceEthnicity: "Hispanic or Latino",
+				}),
+				dictionary: [],
+				delayRangeMs: [0, 0],
+				applyHighlights: true,
+				scrollToFirstMissing: false,
+			});
+
+			expect((doc.getElementById("race_white") as HTMLInputElement).checked).toBe(false);
+			expect((doc.getElementById("race_asian") as HTMLInputElement).checked).toBe(false);
+			expect((doc.getElementById("race_black") as HTMLInputElement).checked).toBe(false);
+			expect((doc.getElementById("race_hispanic") as HTMLInputElement).checked).toBe(true);
+			expect(result.missingFields).toHaveLength(0);
+			expect(result.completionStatus).toBe("complete");
+		});
 	});
 });

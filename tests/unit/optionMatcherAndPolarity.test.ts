@@ -14,6 +14,7 @@ import {
 	selectRadioOption,
 	valuesMatchAfterFill,
 } from "../../src/core/engine";
+import { stripParentheticalEeocQualifier } from "../../src/core/engine/optionMatcher";
 import { CandidateProfileSchema } from "../../src/core/schema";
 
 const GREENHOUSE_URL = "https://boards.greenhouse.io/acmegames/jobs/7777";
@@ -810,9 +811,25 @@ describe("EEOC parenthetical qualifiers, decline/EEO synonyms, and location fall
 
 		// Standard EEOC race options now score above threshold
 		expect(scoreOptionMatch("White", "White (Not Hispanic or Latino)")).toBeGreaterThanOrEqual(0.6);
-		expect(scoreOptionMatch("Asian", "Asian (Not Hispanic or Latino)")).toBeGreaterThanOrEqual(0.6);
+		expect(scoreOptionMatch("Asian", "Asian (Not Hispanic or Latino)")).toBe(1.0);
 		expect(
 			scoreOptionMatch("Black", "Black or African American (Not Hispanic or Latino)"),
+		).toBeGreaterThanOrEqual(0.6);
+
+		// Hispanic or Latino target must score 0 against parenthetical (Not Hispanic or Latino) race options
+		// (and well below threshold when sharing only the conjunction "or")
+		expect(scoreOptionMatch("Hispanic or Latino", "Asian (Not Hispanic or Latino)")).toBe(0);
+		expect(scoreOptionMatch("Hispanic or Latino", "White (Not Hispanic or Latino)")).toBe(0);
+		expect(
+			scoreOptionMatch("Hispanic or Latino", "Black or African American (Non-Hispanic or Latino)"),
+		).toBeLessThan(0.6);
+
+		// Fallback preserves standalone parenthetical qualifier text instead of erasing it
+		expect(stripParentheticalEeocQualifier("(Not Hispanic or Latino)")).toBe(
+			"(Not Hispanic or Latino)",
+		);
+		expect(
+			scoreOptionMatch("Not Hispanic or Latino", "(Not Hispanic or Latino)"),
 		).toBeGreaterThanOrEqual(0.6);
 	});
 

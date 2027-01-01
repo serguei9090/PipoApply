@@ -3,6 +3,8 @@ import {
 	createDeepDomScanContext,
 	querySelectorInRoots,
 } from "../domUtils";
+import { normalizeLabel } from "../normalizeLabel";
+import { stripParentheticalEeocQualifier } from "../optionMatcher";
 import {
 	classifyFileField,
 	getDefaultCanonicalAliases,
@@ -65,6 +67,20 @@ const CONTACT_MODIFIER_EXCLUSION_RE =
 	/\b(country[\s_-]*code|device[\s_-]*type|extension|phone[\s_-]*ext|referrer|emergency|reference)\b/i;
 
 const SCHOOL_MODIFIER_EXCLUSION_RE = /\bhigh[\s_-]*school\b/i;
+
+const HISPANIC_LATINO_RE = /\b(hispanic|latino)\b/i;
+
+const RACE_ETHNICITY_RE = /\b(race|ethnicity)\b/i;
+
+const NON_HISPANIC_QUALIFIER_RE =
+	/\b(?:not|non)[\s-]+(?:hispanic|latino)(?:\s*(?:or|\/)\s*(?:hispanic|latino))?\b/gi;
+
+function hasStandaloneHispanicLatinoSignal(combinedText: string): boolean {
+	if (!HISPANIC_LATINO_RE.test(combinedText)) return false;
+	if (!RACE_ETHNICITY_RE.test(combinedText)) return true;
+	const withoutNonHispanicQualifier = combinedText.replace(NON_HISPANIC_QUALIFIER_RE, " ");
+	return HISPANIC_LATINO_RE.test(withoutNonHispanicQualifier);
+}
 
 export const COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE =
 	/\b(?:without\b[^.?!]*|(?:(?:do|will)\s+not|don['’]?t|won['’]?t|not)\s+(?:(?:now\s+or\s+in\s+the\s+future|currently)\s+)?(?:require|need)\b[^.?!]*|no\b[^.?!,]*)\b(sponsorship|visa)\b/i;
@@ -258,11 +274,15 @@ const HEURISTIC_RULES: readonly HeuristicRule[] = [
 			/\b(years|describe|explain|tell[\s_-]*us|rate|rating|proficiency|level|how[\s_-]*many)\b/i,
 	},
 	{ key: "gender", pattern: /\b(gender)\b/i },
-	{ key: "hispanicLatino", pattern: /\b(hispanic|latino)\b/i },
+	{
+		key: "hispanicLatino",
+		pattern: HISPANIC_LATINO_RE,
+		guard: (combinedText) => hasStandaloneHispanicLatinoSignal(combinedText),
+	},
 	{
 		key: "raceEthnicity",
-		pattern: /\b(race|ethnicity)\b/i,
-		exclude: /\b(hispanic|latino)\b/i,
+		pattern: RACE_ETHNICITY_RE,
+		guard: (combinedText) => !hasStandaloneHispanicLatinoSignal(combinedText),
 	},
 	{ key: "veteranStatus", pattern: /\b(veteran)\b/i },
 	{ key: "disabilityStatus", pattern: /\b(disabilit(y|ies))\b/i },
@@ -313,13 +333,20 @@ export function resolveGenericCanonicalKey(field: FieldIdentity): CanonicalField
 		return null;
 	}
 
+	const strippedLabel = stripParentheticalEeocQualifier(field.label);
+	const strippedAriaLabel = stripParentheticalEeocQualifier(field.ariaLabel);
+	const strippedPlaceholder = stripParentheticalEeocQualifier(field.placeholder);
+	const normalizedLabelCandidate = strippedLabel
+		? normalizeLabel(strippedLabel)
+		: field.normalizedLabel;
+
 	const candidates = [
-		field.normalizedLabel,
-		field.label,
-		field.ariaLabel,
+		normalizedLabelCandidate,
+		strippedLabel,
+		strippedAriaLabel,
 		field.name,
 		field.id,
-		field.placeholder,
+		strippedPlaceholder,
 	]
 		.filter((s) => s.trim().length > 0)
 		.map((s) => s.replace(/_/g, " "));

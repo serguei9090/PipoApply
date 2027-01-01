@@ -132,8 +132,13 @@ const COUNTRY_ONLY_TOKENS = new Set([
 	"finland",
 ]);
 
-const PARENTHETICAL_EEOC_QUALIFIER_RE =
+export const PARENTHETICAL_EEOC_QUALIFIER_RE =
 	/\(\s*(?:not|non)[\s-]+(?:hispanic|latino)(?:\s*(?:or|\/)\s*(?:hispanic|latino))?\s*\)/gi;
+
+export function stripParentheticalEeocQualifier(text: string): string {
+	const stripped = text.replace(PARENTHETICAL_EEOC_QUALIFIER_RE, " ").replace(/\s+/g, " ").trim();
+	return stripped || text.trim();
+}
 
 const EEO_SYNONYM_PAIRS: readonly (readonly [readonly string[], readonly string[]])[] = [
 	// Gender
@@ -391,8 +396,8 @@ export function classifyOptionPolarity(text: string): OptionPolarity {
 	if (LEADING_AFFIRMATIVE_CLAUSE_PATTERN.test(norm) && !YES_OR_NO_PROMPT_PATTERN.test(text)) {
 		return "affirmative";
 	}
-	const strippedForNegation = text.replace(PARENTHETICAL_EEOC_QUALIFIER_RE, " ").trim();
-	const negationNorm = strippedForNegation ? normalizeOptionText(strippedForNegation) : norm;
+	const strippedForNegation = stripParentheticalEeocQualifier(text);
+	const negationNorm = normalizeOptionText(strippedForNegation);
 	if (NEGATION_TOKEN_PATTERNS.some((pattern) => pattern.test(negationNorm))) {
 		return "negative";
 	}
@@ -440,8 +445,10 @@ function scoreOptionMatchDetailed(
 	const candidatePolarity = classifyOptionPolarity(candidate);
 	const polarityConflict = hasPolarityConflict(targetPolarity, candidatePolarity);
 
-	const normTarget = normalizeOptionText(target);
-	const normCand = normalizeOptionText(candidate);
+	const strippedTarget = stripParentheticalEeocQualifier(target);
+	const strippedCandidate = stripParentheticalEeocQualifier(candidate);
+	const normTarget = normalizeOptionText(strippedTarget);
+	const normCand = normalizeOptionText(strippedCandidate);
 	if (!normTarget || !normCand || polarityConflict) {
 		return {
 			score: 0,
@@ -452,8 +459,8 @@ function scoreOptionMatchDetailed(
 
 	const isLocationContext = options?.isLocationContext === true;
 	const isMonthContext = options?.isMonthContext === true;
-	const targetTokens = expandLocationTokens(target, normTarget, isLocationContext);
-	const candTokens = expandLocationTokens(candidate, normCand, isLocationContext);
+	const targetTokens = expandLocationTokens(strippedTarget, normTarget, isLocationContext);
+	const candTokens = expandLocationTokens(strippedCandidate, normCand, isLocationContext);
 	let overlap = 0;
 	for (const token of targetTokens) {
 		if (candTokens.has(token)) overlap += 1;
