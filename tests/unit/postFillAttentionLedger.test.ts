@@ -2843,3 +2843,380 @@ describe("single-field truncation propagation and controlled textarea maxLength 
 		expect(getAttentionSummary(scan.summary.fields).truncatedCount).toBe(1);
 	});
 });
+
+describe("manual ARIA checkbox clicks and keyboard toggles", () => {
+	test("trusted clicks on [role=checkbox], associated <label for>, and wrapping <label> clear highlights and attention metadata on rescan", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<div
+					id="aria_direct"
+					role="checkbox"
+					aria-checked="true"
+					aria-label="Subscribe to newsletter alerts"
+					tabindex="0"
+				>
+					<span id="aria_direct_inner">Newsletter</span>
+				</div>
+				<label id="aria_for_label" for="aria_for">Receive product release updates</label>
+				<div
+					id="aria_for"
+					role="checkbox"
+					aria-checked="true"
+					tabindex="0"
+				></div>
+				<label id="aria_wrap_label">
+					<div
+						id="aria_wrapped"
+						role="checkbox"
+						aria-checked="true"
+						tabindex="0"
+					></div>
+					<span id="aria_wrap_text">Enable dark mode theme</span>
+				</label>
+			</form>
+		`);
+		const now = new Date().toISOString();
+		const entries = [
+			DictionaryEntrySchema.parse({
+				id: "cb-aria-direct",
+				questionLabel: "Subscribe to our newsletter alerts",
+				normalizedLabel: "subscribe to our newsletter alerts",
+				keywords: ["subscribe", "newsletter", "alerts"],
+				answerValue: "No",
+				fieldType: "checkbox",
+				createdAt: now,
+				updatedAt: now,
+			}),
+			DictionaryEntrySchema.parse({
+				id: "cb-aria-for",
+				questionLabel: "Receive product release updates from our company",
+				normalizedLabel: "receive product release updates from our company",
+				keywords: ["receive", "product", "release", "updates"],
+				answerValue: "No",
+				fieldType: "checkbox",
+				createdAt: now,
+				updatedAt: now,
+			}),
+			DictionaryEntrySchema.parse({
+				id: "cb-aria-wrapped",
+				questionLabel: "Enable our dark mode theme",
+				normalizedLabel: "enable our dark mode theme",
+				keywords: ["enable", "dark", "mode", "theme"],
+				answerValue: "No",
+				fieldType: "checkbox",
+				createdAt: now,
+				updatedAt: now,
+			}),
+		];
+		const restoreStore = patchLocalStore({
+			dictionary: entries,
+			autoLogOnFill: false,
+		});
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const toggleAria = (el: HTMLElement) => {
+			const next = el.getAttribute("aria-checked") === "true" ? "false" : "true";
+			el.setAttribute("aria-checked", next);
+		};
+		const directEl = env.doc.getElementById("aria_direct") as HTMLElement;
+		const forEl = env.doc.getElementById("aria_for") as HTMLElement;
+		const wrappedEl = env.doc.getElementById("aria_wrapped") as HTMLElement;
+		const forLabel = env.doc.getElementById("aria_for_label") as HTMLLabelElement;
+		const wrapText = env.doc.getElementById("aria_wrap_text") as HTMLElement;
+		const directInner = env.doc.getElementById("aria_direct_inner") as HTMLElement;
+
+		directEl.addEventListener("click", () => toggleAria(directEl));
+		forEl.addEventListener("click", () => toggleAria(forEl));
+		forLabel.addEventListener("click", () => toggleAria(forEl));
+		wrappedEl.addEventListener("click", () => toggleAria(wrappedEl));
+		wrapText.addEventListener("click", () => toggleAria(wrappedEl));
+
+		const { sentMessages, dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const fillRes = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 60,
+			frameId: 0,
+			overwriteExisting: true,
+		});
+
+		expect(getAttentionSummary(fillRes.summary?.fields ?? []).attentionCount).toBe(3);
+		expect(directEl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("review");
+		expect(forEl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("review");
+		expect(wrappedEl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("review");
+
+		const dispatchTrustedClick = (target: HTMLElement) => {
+			const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+			Object.defineProperty(ev, "isTrusted", { value: true });
+			target.dispatchEvent(ev);
+		};
+
+		// 1. Direct click on descendant inside [role="checkbox"]
+		dispatchTrustedClick(directInner);
+		expect(directEl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+		expect(directEl.getAttribute("aria-checked")).toBe("true");
+
+		// 2. Click on associated <label for="aria_for">
+		dispatchTrustedClick(forLabel);
+		expect(forEl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+		expect(forEl.getAttribute("aria-checked")).toBe("true");
+
+		// 3. Click on text inside wrapping <label>
+		dispatchTrustedClick(wrapText);
+		expect(wrappedEl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+		expect(wrappedEl.getAttribute("aria-checked")).toBe("true");
+
+		// Wait for debounced SCAN_RESULT push
+		await new Promise((r) => setTimeout(r, 520));
+
+		const scanMessages = sentMessages.filter(
+			(m) => (m as { type?: string }).type === "SCAN_RESULT",
+		) as ScanResultMessage[];
+		const latestScan = scanMessages[scanMessages.length - 1];
+		expect(latestScan).toBeDefined();
+		expect(getAttentionSummary(latestScan?.summary.fields ?? []).attentionCount).toBe(0);
+		for (const id of ["aria_direct", "aria_for", "aria_wrapped"]) {
+			const f = latestScan?.summary.fields.find((field) => field.id === id);
+			expect(f?.needsReview).toBe(false);
+			expect(f?.needsManual).toBeUndefined();
+			expect(f?.attentionReason).toBeUndefined();
+		}
+	});
+
+	test("trusted Space and Enter keydowns toggle ARIA checkboxes and clear highlights/attention while ignoring repeats, modifiers, and unrelated keys", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<div
+					id="aria_space"
+					role="checkbox"
+					aria-checked="true"
+					aria-label="Subscribe to newsletter alerts"
+					tabindex="0"
+				></div>
+				<div
+					id="aria_enter"
+					role="checkbox"
+					aria-checked="true"
+					aria-label="Receive product release updates"
+					tabindex="0"
+				></div>
+			</form>
+		`);
+		const now = new Date().toISOString();
+		const restoreStore = patchLocalStore({
+			dictionary: [
+				DictionaryEntrySchema.parse({
+					id: "cb-space",
+					questionLabel: "Subscribe to our newsletter alerts",
+					normalizedLabel: "subscribe to our newsletter alerts",
+					keywords: ["subscribe", "newsletter", "alerts"],
+					answerValue: "No",
+					fieldType: "checkbox",
+					createdAt: now,
+					updatedAt: now,
+				}),
+				DictionaryEntrySchema.parse({
+					id: "cb-enter",
+					questionLabel: "Receive product release updates from our company",
+					normalizedLabel: "receive product release updates from our company",
+					keywords: ["receive", "product", "release", "updates"],
+					answerValue: "No",
+					fieldType: "checkbox",
+					createdAt: now,
+					updatedAt: now,
+				}),
+			],
+			autoLogOnFill: false,
+		});
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const spaceEl = env.doc.getElementById("aria_space") as HTMLElement;
+		const enterEl = env.doc.getElementById("aria_enter") as HTMLElement;
+		const wireToggle = (el: HTMLElement) => {
+			el.addEventListener("click", () => {
+				el.setAttribute(
+					"aria-checked",
+					el.getAttribute("aria-checked") === "true" ? "false" : "true",
+				);
+			});
+			el.addEventListener("keydown", (e) => {
+				const ke = e as KeyboardEvent;
+				if (
+					ke.isTrusted &&
+					!ke.repeat &&
+					!ke.ctrlKey &&
+					!ke.metaKey &&
+					!ke.altKey &&
+					!ke.shiftKey
+				) {
+					if (ke.key === " " || ke.key === "Enter") {
+						el.setAttribute(
+							"aria-checked",
+							el.getAttribute("aria-checked") === "true" ? "false" : "true",
+						);
+					}
+				}
+			});
+		};
+		wireToggle(spaceEl);
+		wireToggle(enterEl);
+
+		const { sentMessages, dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		const fillRes = await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 61,
+			frameId: 0,
+			overwriteExisting: true,
+		});
+		expect(getAttentionSummary(fillRes.summary?.fields ?? []).attentionCount).toBe(2);
+		expect(spaceEl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("review");
+		expect(enterEl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("review");
+
+		const dispatchTrustedKey = (target: HTMLElement, init: KeyboardEventInit, trusted = true) => {
+			const ev = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+			Object.defineProperty(ev, "isTrusted", { value: trusted });
+			target.dispatchEvent(ev);
+		};
+
+		// Non-toggle keys, repeats, modifier combos, and untrusted events must be ignored
+		dispatchTrustedKey(spaceEl, { key: "a" });
+		dispatchTrustedKey(spaceEl, { key: "Tab" });
+		dispatchTrustedKey(spaceEl, { key: " ", repeat: true });
+		dispatchTrustedKey(spaceEl, { key: " ", ctrlKey: true });
+		dispatchTrustedKey(spaceEl, { key: "Enter", metaKey: true });
+		dispatchTrustedKey(spaceEl, { key: " ", shiftKey: true });
+		dispatchTrustedKey(spaceEl, { key: " ", altKey: true });
+		dispatchTrustedKey(spaceEl, { key: " " }, false);
+
+		expect(spaceEl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("review");
+		expect(enterEl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("review");
+
+		// Trusted Space toggles aria_space, trusted Enter toggles aria_enter
+		dispatchTrustedKey(spaceEl, { key: " " });
+		dispatchTrustedKey(enterEl, { key: "Enter" });
+
+		expect(spaceEl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+		expect(enterEl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBeNull();
+		expect(spaceEl.getAttribute("aria-checked")).toBe("true");
+		expect(enterEl.getAttribute("aria-checked")).toBe("true");
+
+		await new Promise((r) => setTimeout(r, 520));
+
+		const scanMessages = sentMessages.filter(
+			(m) => (m as { type?: string }).type === "SCAN_RESULT",
+		) as ScanResultMessage[];
+		const latestScan = scanMessages[scanMessages.length - 1];
+		expect(latestScan).toBeDefined();
+		expect(getAttentionSummary(latestScan?.summary.fields ?? []).attentionCount).toBe(0);
+	});
+
+	test("skips aria-disabled=true controls and [role=checkbox] wrappers containing native input[type=checkbox]", async () => {
+		const env = setupDomGlobals(`
+			<form>
+				<label id="disabled_label" for="aria_disabled_cb">Subscribe to newsletter alerts</label>
+				<div
+					id="aria_disabled_cb"
+					role="checkbox"
+					aria-checked="true"
+					tabindex="0"
+				></div>
+				<div id="aria_wrapper" role="checkbox" aria-checked="true" aria-label="Receive product release updates">
+					<input id="native_inside_wrapper" type="checkbox" checked />
+				</div>
+			</form>
+		`);
+		const now = new Date().toISOString();
+		const restoreStore = patchLocalStore({
+			dictionary: [
+				DictionaryEntrySchema.parse({
+					id: "cb-disabled",
+					questionLabel: "Subscribe to our newsletter alerts",
+					normalizedLabel: "subscribe to our newsletter alerts",
+					keywords: ["subscribe", "newsletter", "alerts"],
+					answerValue: "No",
+					fieldType: "checkbox",
+					createdAt: now,
+					updatedAt: now,
+				}),
+			],
+			autoLogOnFill: false,
+		});
+		activeCleanup = async () => {
+			restoreStore();
+			await env.cleanup();
+		};
+
+		const disabledCb = env.doc.getElementById("aria_disabled_cb") as HTMLElement;
+		const disabledLabel = env.doc.getElementById("disabled_label") as HTMLLabelElement;
+		const wrapperEl = env.doc.getElementById("aria_wrapper") as HTMLElement;
+		disabledCb.addEventListener("click", () => {
+			if (disabledCb.getAttribute("aria-disabled") === "true") return;
+			disabledCb.setAttribute(
+				"aria-checked",
+				disabledCb.getAttribute("aria-checked") === "true" ? "false" : "true",
+			);
+		});
+
+		const { dispatchMessage } = installContentChromeMock();
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+
+		await dispatchMessage<FillCompleteMessage>({
+			type: "FILL_FRAME",
+			tabId: 62,
+			frameId: 0,
+			overwriteExisting: true,
+		});
+		expect(disabledCb.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("review");
+
+		// Mark the ARIA checkbox disabled and highlight the wrapper to verify both are skipped
+		disabledCb.setAttribute("aria-disabled", "true");
+		wrapperEl.setAttribute(FIELD_HIGHLIGHT_ATTR, "review");
+
+		const clickDisabled = new MouseEvent("click", { bubbles: true });
+		Object.defineProperty(clickDisabled, "isTrusted", { value: true });
+		disabledCb.dispatchEvent(clickDisabled);
+
+		const clickDisabledLabel = new MouseEvent("click", { bubbles: true });
+		Object.defineProperty(clickDisabledLabel, "isTrusted", { value: true });
+		disabledLabel.dispatchEvent(clickDisabledLabel);
+
+		const keyDisabled = new KeyboardEvent("keydown", { key: " ", bubbles: true });
+		Object.defineProperty(keyDisabled, "isTrusted", { value: true });
+		disabledCb.dispatchEvent(keyDisabled);
+
+		const clickWrapper = new MouseEvent("click", { bubbles: true });
+		Object.defineProperty(clickWrapper, "isTrusted", { value: true });
+		wrapperEl.dispatchEvent(clickWrapper);
+
+		const keyWrapper = new KeyboardEvent("keydown", { key: "Enter", bubbles: true });
+		Object.defineProperty(keyWrapper, "isTrusted", { value: true });
+		wrapperEl.dispatchEvent(keyWrapper);
+
+		// Neither disabled control nor native-checkbox wrapper should have its highlight cleared
+		expect(disabledCb.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("review");
+		expect(wrapperEl.getAttribute(FIELD_HIGHLIGHT_ATTR)).toBe("review");
+
+		// Re-enable the ARIA checkbox and rescan: its review metadata must still be intact
+		// because the clicks and keydowns while aria-disabled="true" were ignored
+		disabledCb.removeAttribute("aria-disabled");
+		const rescan = await dispatchMessage<ScanResultMessage>({
+			type: "SCAN_FRAME",
+			tabId: 62,
+			frameId: 0,
+		});
+		const disabledField = rescan.summary.fields.find((f) => f.id === "aria_disabled_cb");
+		expect(disabledField?.needsReview).toBe(true);
+	});
+});

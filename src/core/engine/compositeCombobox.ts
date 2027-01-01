@@ -4,6 +4,7 @@ import {
 	escapeCssAttrValue,
 	findElementByIdInRoot,
 	isElementVisible,
+	queryDeepSelectorAll,
 	querySelectorAllInRoots,
 } from "./domUtils";
 
@@ -45,9 +46,7 @@ function findCompositeInnerInput(
 	) {
 		return null;
 	}
-	const candidates = Array.from(
-		el.querySelectorAll<HTMLInputElement>(COMPOSITE_COMBOBOX_INPUT_SELECTOR),
-	);
+	const candidates = queryDeepSelectorAll<HTMLInputElement>(el, COMPOSITE_COMBOBOX_INPUT_SELECTOR);
 	if (candidates.length === 0) {
 		return null;
 	}

@@ -9,6 +9,7 @@ import {
 } from "../domUtils";
 import {
 	COMBINED_AUTH_WITHOUT_SPONSORSHIP_RE,
+	NON_PERSONAL_LOCATION_EXCLUSION_RE,
 	PURE_REQUIRE_SPONSORSHIP_RE,
 	VISA_STATUS_LABEL_RE,
 	VISA_STATUS_SPONSORSHIP_EXCLUDE_RE,
@@ -21,6 +22,7 @@ import {
 	type CanonicalFieldKey,
 	type DateSegment,
 	type FieldIdentity,
+	OPEN_ENDED_ELIGIBLE_FIELD_KINDS,
 	type PageMetadata,
 } from "./types";
 
@@ -74,6 +76,11 @@ export function hasNonApplicantModifier(text: string): boolean {
 	);
 }
 
+export function hasNonPersonalLocationModifier(text: string): boolean {
+	if (!text.trim()) return false;
+	return NON_PERSONAL_LOCATION_EXCLUSION_RE.test(normalizeIdentifierTokens(text));
+}
+
 const LEGAL_CONSENT_CHECKBOX_RE =
 	/\b(?:consent|privacy[\s_-]*(?:policy|notice|statement|terms|agreement)|terms[\s_-]*(?:of[\s_-]*(?:service|use)|and[\s_-]*conditions)|data[\s_-]*(?:processing|protection|retention|privacy)|processing[\s_-]*of[\s_-]*(?:my|your|personal|application)[\s_-]*data|retain[\s_-]*(?:my|your)[\s_-]*data|gdpr|ccpa|attest(?:ation)?|certif(?:y|ication)|acknowledg(?:e|ment|ement)|affirm|declare|declaration|warrant|i[\s_-]+(?:hereby[\s_-]+)?(?:agree|accept|confirm|understand|authorize)|agree[\s_-]+to\b|by[\s_-]+checking[\s_-]+this[\s_-]+box|background[\s_-]*check|true[\s_-]+and[\s_-]+(?:accurate|correct|complete)|legal[\s_-]*(?:consent|notice|terms|agreement|disclaimer|attestation))\b/i;
 
@@ -106,7 +113,11 @@ export function validateCanonicalKeyForField(
 	if (!contract.allowedKinds.includes(field.kind)) {
 		return null;
 	}
-	if (field.isOpenEnded && !contract.allowOpenEnded) {
+	if (
+		field.isOpenEnded &&
+		OPEN_ENDED_ELIGIBLE_FIELD_KINDS.has(field.kind) &&
+		!contract.allowOpenEnded
+	) {
 		return null;
 	}
 	const identityText = [
@@ -148,6 +159,12 @@ export function validateCanonicalKeyForField(
 		) {
 			return null;
 		}
+	}
+	if (
+		(key === "location" || key === "experienceLocation") &&
+		hasNonPersonalLocationModifier(identityText)
+	) {
+		return null;
 	}
 	return key;
 }

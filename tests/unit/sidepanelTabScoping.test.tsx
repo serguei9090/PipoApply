@@ -1255,6 +1255,7 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 			fields: [childField],
 		});
 
+		// Raw non-elected child SCAN_RESULT alone must not locally promote in SidePanelApp
 		await act(async () => {
 			for (const listener of runtimeListeners) {
 				listener(
@@ -1265,6 +1266,53 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 					},
 					{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
 				);
+			}
+		});
+		await flushMicrotasks();
+		expect(container.textContent).not.toContain("Why do you want to join Acme?");
+
+		// Spoofed SYNC_ELECTED_FRAME from a content script (sender.tab set) must be ignored
+		await act(async () => {
+			for (const listener of runtimeListeners) {
+				listener(
+					{
+						type: "SYNC_ELECTED_FRAME",
+						tabId: 101,
+						summary: {
+							...childPush,
+							frameId: 42,
+							company: "Acme Corp",
+							role: "Staff Engineer",
+							jobKey: "acme:101",
+						},
+					},
+					{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
+				);
+			}
+		});
+		await flushMicrotasks();
+		expect(container.textContent).not.toContain("Why do you want to join Acme?");
+
+		// Background-authoritative SYNC_ELECTED_FRAME promotes the side panel to frame 42
+		await act(async () => {
+			for (const listener of runtimeListeners) {
+				listener({
+					type: "SYNC_ELECTED_FRAME",
+					tabId: 101,
+					summary: {
+						...childPush,
+						frameId: 42,
+						company: "Acme Corp",
+						role: "Staff Engineer",
+						jobKey: "acme:101",
+					},
+					topFrameGate: {
+						hasCaptcha: true,
+						hasLoginWall: false,
+						gateSeverity: "blocking",
+						gateReasons: ["recaptcha"],
+					},
+				});
 			}
 		});
 		await flushMicrotasks();
@@ -1414,6 +1462,27 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
 		);
 
+		// Background broadcasts authoritative SYNC_ELECTED_FRAME after promoting child iframe 42
+		await emitRuntimeMessage({
+			type: "SYNC_ELECTED_FRAME",
+			tabId: 101,
+			summary: {
+				...childSummary,
+				frameId: 42,
+				company: "Acme Corp",
+				role: "Staff Engineer",
+				jobKey: "acme:101",
+			},
+			topFrameGate: {
+				hasCaptcha: true,
+				hasLoginWall: false,
+				gateSeverity: "blocking",
+				gateReasons: ["recaptcha"],
+			},
+			canUndo: true,
+			undoableFieldCount: 1,
+		});
+
 		expect(
 			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
 		).toBeNull();
@@ -1559,6 +1628,27 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 			},
 			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
 		);
+
+		// Background broadcasts authoritative SYNC_ELECTED_FRAME after promoting child iframe 42
+		await emitRuntimeMessage({
+			type: "SYNC_ELECTED_FRAME",
+			tabId: 101,
+			summary: {
+				...childSummary,
+				frameId: 42,
+				company: "Acme Corp",
+				role: "Principal Engineer",
+				jobKey: "acme:202",
+			},
+			topFrameGate: {
+				hasCaptcha: false,
+				hasLoginWall: false,
+				gateSeverity: "advisory",
+				gateReasons: ["turnstile"],
+			},
+			canUndo: true,
+			undoableFieldCount: 2,
+		});
 
 		expect(
 			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
@@ -1834,7 +1924,28 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
 		).not.toBeNull();
 
-		// Child frame 42 completes and promotes scan to frame 42
+		// Child frame 42 completes and background broadcasts SYNC_ELECTED_FRAME for frame 42
+		const frame42Summary = FrameScanSummarySchema.parse({
+			frameId: 42,
+			url: "https://boards.greenhouse.io/embed/job_app",
+			atsPlatform: "greenhouse",
+			company: "Greenhouse",
+			role: "Application",
+			jobKey: "",
+			fieldCount: 1,
+			requiredCount: 1,
+			hasFileInput: false,
+			hasCaptcha: false,
+			fields: [
+				makeField({
+					fieldId: "f-42-question",
+					frameId: 42,
+					label: "Frame 42 Question",
+					required: true,
+					filled: false,
+				}),
+			],
+		});
 		await emitRuntimeMessage(
 			{
 				type: "FILL_COMPLETE",
@@ -1844,27 +1955,7 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 				filledCount: 2,
 				totalCount: 3,
 				missingFields: [],
-				summary: FrameScanSummarySchema.parse({
-					frameId: 42,
-					url: "https://boards.greenhouse.io/embed/job_app",
-					atsPlatform: "greenhouse",
-					company: "Greenhouse",
-					role: "Application",
-					jobKey: "",
-					fieldCount: 1,
-					requiredCount: 1,
-					hasFileInput: false,
-					hasCaptcha: false,
-					fields: [
-						makeField({
-							fieldId: "f-42-question",
-							frameId: 42,
-							label: "Frame 42 Question",
-							required: true,
-							filled: false,
-						}),
-					],
-				}),
+				summary: frame42Summary,
 				cancelled: false,
 				hasCaptcha: false,
 				hasLoginWall: false,
@@ -1872,6 +1963,11 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 			},
 			{ tab: { id: 101, url: tabUrl } as chrome.tabs.Tab, frameId: 42 },
 		);
+		await emitRuntimeMessage({
+			type: "SYNC_ELECTED_FRAME",
+			tabId: 101,
+			summary: frame42Summary,
+		});
 		expect(
 			container.querySelector('[role="progressbar"][aria-label="Autofill progress"]'),
 		).toBeNull();
@@ -2075,6 +2171,258 @@ describe("SidePanelApp tab-scoped messaging, FieldAssistantCard remount, and FIL
 		);
 
 		expect(loadProfileCalls).toBe(profileCallsBeforeFill + 1);
+	});
+
+	it("switches from non-empty frame 0 to child 42 and then higher-scoring child 77 on SYNC_ELECTED_FRAME, routing FILL_FRAME, FOCUS_FIELD, CONFIRM_FIELD_REVIEW, and UNDO_LAST_FILL to the elected child", async () => {
+		const tabUrl = "https://careers.acme.com/jobs/808";
+		activeTab = { id: 101, url: tabUrl };
+		scanByTabId.set(
+			101,
+			FrameScanSummarySchema.parse({
+				frameId: 0,
+				url: tabUrl,
+				atsPlatform: "custom",
+				company: "Acme Corp",
+				role: "Staff Engineer",
+				jobKey: "acme:808",
+				fieldCount: 1,
+				requiredCount: 0,
+				hasFileInput: false,
+				hasCaptcha: false,
+				hasLoginWall: false,
+				gateSeverity: "none",
+				gateReasons: [],
+				fields: [
+					makeField({
+						fieldId: "f-0-search",
+						frameId: 0,
+						label: "Job Search",
+						name: "search",
+						id: "search",
+						kind: "text",
+						required: false,
+						filled: false,
+						selector: "#search",
+					}),
+				],
+			}),
+		);
+
+		const sentMessages: PipoMessage[] = [];
+		let fillResponse: FillCompleteMessage | null = null;
+		customSendMessage = async (message) => {
+			sentMessages.push(message);
+			if (message.type === "SCAN_FRAME") {
+				const targetTabId = message.tabId ?? activeTab.id;
+				const summary = scanByTabId.get(targetTabId);
+				return summary ? { type: "SCAN_RESULT", tabId: targetTabId, summary } : undefined;
+			}
+			if (message.type === "FILL_FRAME") {
+				return fillResponse ?? undefined;
+			}
+			if (message.type === "CONFIRM_FIELD_REVIEW") {
+				return { ok: true };
+			}
+			if (message.type === "UNDO_LAST_FILL") {
+				return { ok: true, restoredCount: 1, totalCount: 1, canUndo: false };
+			}
+			return { ok: true };
+		};
+
+		await mountSidePanel();
+		expect(container.textContent).toContain("Acme Corp");
+
+		// 1. Background promotes child iframe 42 over non-empty frame 0 with 1 missing + 1 review field
+		const child42ReviewField = makeField({
+			fieldId: "f-42-review",
+			frameId: 42,
+			label: "Preferred Location",
+			kind: "text",
+			required: false,
+			filled: true,
+			needsReview: true,
+			reviewStatus: "pending",
+			currentValue: "Remote",
+			selector: "#location",
+		});
+		const child42MissingField = makeField({
+			fieldId: "f-42-missing",
+			frameId: 42,
+			label: "Why Acme?",
+			kind: "textarea",
+			required: true,
+			filled: false,
+			selector: "#why_acme",
+		});
+		const child42Summary = FrameScanSummarySchema.parse({
+			frameId: 42,
+			url: "https://boards.greenhouse.io/embed/job_app?for=acme",
+			atsPlatform: "greenhouse",
+			company: "Acme Corp",
+			role: "Staff Engineer",
+			jobKey: "acme:808",
+			fieldCount: 2,
+			requiredCount: 1,
+			hasFileInput: false,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+			fields: [child42ReviewField, child42MissingField],
+		});
+
+		await emitRuntimeMessage({
+			type: "SYNC_ELECTED_FRAME",
+			tabId: 101,
+			summary: child42Summary,
+			canUndo: true,
+			undoableFieldCount: 1,
+		});
+
+		expect(container.textContent).toContain("Why Acme?");
+		expect(container.textContent).toContain("Preferred Location");
+		expect(container.textContent).toContain("Needs Attention (2)");
+
+		// Click Fill Page -> routes FILL_FRAME to frame 42, deduplicates direct response + broadcast + SYNC_ELECTED_FRAME
+		const fillComplete42: FillCompleteMessage = {
+			type: "FILL_COMPLETE",
+			tabId: 101,
+			fillRunId: "dedup-child-42",
+			frameId: 42,
+			filledCount: 1,
+			totalCount: 2,
+			missingFields: [child42MissingField],
+			summary: child42Summary,
+			cancelled: false,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			blockedByGate: false,
+			canUndo: true,
+			undoableFieldCount: 1,
+		};
+		fillResponse = fillComplete42;
+		const profileCallsBeforeFill = loadProfileCalls;
+
+		await act(async () => {
+			findButtonByText(container, "Fill Page").click();
+		});
+		await flushMicrotasks();
+
+		// Duplicate runtime FILL_COMPLETE + background SYNC_ELECTED_FRAME must not trigger duplicate store reloads
+		await emitRuntimeMessage(fillComplete42, {
+			tab: { id: 101, url: tabUrl } as chrome.tabs.Tab,
+			frameId: 42,
+		});
+		await emitRuntimeMessage({
+			type: "SYNC_ELECTED_FRAME",
+			tabId: 101,
+			summary: child42Summary,
+			canUndo: true,
+			undoableFieldCount: 1,
+		});
+		expect(loadProfileCalls).toBe(profileCallsBeforeFill);
+
+		const fillFrame42Msg = sentMessages.find((m) => m.type === "FILL_FRAME");
+		expect(fillFrame42Msg).toBeDefined();
+		if (fillFrame42Msg && fillFrame42Msg.type === "FILL_FRAME") {
+			expect(fillFrame42Msg.frameId).toBe(42);
+		}
+
+		// Click Jump to field -> routes FOCUS_FIELD to frame 42
+		await act(async () => {
+			findButtonByText(container, "Jump to field").click();
+		});
+		await flushMicrotasks();
+		const focusMsg = sentMessages.find((m) => m.type === "FOCUS_FIELD");
+		expect(focusMsg).toBeDefined();
+		if (focusMsg && focusMsg.type === "FOCUS_FIELD") {
+			expect(focusMsg.frameId).toBe(42);
+		}
+
+		// Click Confirm -> routes CONFIRM_FIELD_REVIEW to frame 42
+		await act(async () => {
+			findButtonByText(container, "Confirm").click();
+		});
+		await flushMicrotasks();
+		const confirmMsg = sentMessages.find((m) => m.type === "CONFIRM_FIELD_REVIEW");
+		expect(confirmMsg).toBeDefined();
+		if (confirmMsg && confirmMsg.type === "CONFIRM_FIELD_REVIEW") {
+			expect(confirmMsg.frameId).toBe(42);
+		}
+
+		// Click Undo Last Fill -> routes UNDO_LAST_FILL to frame 42
+		await act(async () => {
+			findButtonByText(container, "Undo Last Fill").click();
+		});
+		await flushMicrotasks();
+		const undoMsg = sentMessages.find((m) => m.type === "UNDO_LAST_FILL");
+		expect(undoMsg).toBeDefined();
+		if (undoMsg && undoMsg.type === "UNDO_LAST_FILL") {
+			expect(undoMsg.frameId).toBe(42);
+		}
+
+		// 2. Second higher-scoring child iframe 77 is promoted by background -> Side Panel switches to frame 77
+		const child77Summary = FrameScanSummarySchema.parse({
+			frameId: 77,
+			url: "https://jobs.lever.co/acme/embed",
+			atsPlatform: "lever",
+			company: "Acme Corp",
+			role: "Staff Engineer",
+			jobKey: "acme:808",
+			fieldCount: 1,
+			requiredCount: 1,
+			hasFileInput: false,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			gateSeverity: "none",
+			gateReasons: [],
+			fields: [
+				makeField({
+					fieldId: "f-77-1",
+					frameId: 77,
+					label: "Lever Portfolio Question",
+					required: true,
+					filled: false,
+					selector: "#lever_portfolio",
+				}),
+			],
+		});
+		await emitRuntimeMessage({
+			type: "SYNC_ELECTED_FRAME",
+			tabId: 101,
+			summary: child77Summary,
+			canUndo: false,
+			undoableFieldCount: 0,
+		});
+
+		expect(container.textContent).toContain("Lever Portfolio Question");
+		expect(container.textContent).not.toContain("Why Acme?");
+
+		sentMessages.length = 0;
+		fillResponse = {
+			type: "FILL_COMPLETE",
+			tabId: 101,
+			fillRunId: "fill-child-77",
+			frameId: 77,
+			filledCount: 1,
+			totalCount: 1,
+			missingFields: [],
+			summary: child77Summary,
+			cancelled: false,
+			hasCaptcha: false,
+			hasLoginWall: false,
+			blockedByGate: false,
+		};
+		await act(async () => {
+			findButtonByText(container, "Fill Page").click();
+		});
+		await flushMicrotasks();
+
+		const fillFrame77Msg = sentMessages.find((m) => m.type === "FILL_FRAME");
+		expect(fillFrame77Msg).toBeDefined();
+		if (fillFrame77Msg && fillFrame77Msg.type === "FILL_FRAME") {
+			expect(fillFrame77Msg.frameId).toBe(77);
+		}
 	});
 });
 
