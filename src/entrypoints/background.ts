@@ -39,6 +39,7 @@ import {
 	type SaveDictionaryEntryMessage,
 	type ScanFrameMessage,
 	type ScanResultMessage,
+	type SyncElectedFrameMessage,
 	type SyncTabCategoryOverridesMessage,
 	type SyncTabGateStateMessage,
 	type TestAiConnectionMessage,
@@ -218,32 +219,12 @@ async function syncTabGateStateToChildFrame(
 	}
 }
 
-function broadcastTabGateStateToSidePanel(
-	tabId: number,
-	frameId: number,
-	mergedGate: GateState,
-	topFrameGate: GateState,
-): void {
+function sendRuntimeFireAndForget(msg: unknown): void {
 	if (typeof chrome === "undefined" || typeof chrome.runtime?.sendMessage !== "function") {
 		return;
 	}
-	const syncMsg: SyncTabGateStateMessage = {
-		type: "SYNC_TAB_GATE_STATE",
-		tabId,
-		frameId,
-		hasCaptcha: mergedGate.hasCaptcha,
-		hasLoginWall: mergedGate.hasLoginWall,
-		gateSeverity: mergedGate.gateSeverity,
-		gateReasons: [...mergedGate.gateReasons],
-		topFrameGate: {
-			hasCaptcha: topFrameGate.hasCaptcha,
-			hasLoginWall: topFrameGate.hasLoginWall,
-			gateSeverity: topFrameGate.gateSeverity,
-			gateReasons: [...topFrameGate.gateReasons],
-		},
-	};
 	try {
-		const pending = chrome.runtime.sendMessage(syncMsg);
+		const pending = chrome.runtime.sendMessage(msg);
 		if (pending && typeof (pending as Promise<unknown>).catch === "function") {
 			void (pending as Promise<unknown>).catch(() => {
 				// Ignore when side panel is closed.
@@ -252,6 +233,53 @@ function broadcastTabGateStateToSidePanel(
 	} catch {
 		// Ignore when side panel is closed or runtime messaging is unavailable.
 	}
+}
+
+function cloneGateState(gate: GateState): GateState {
+	return {
+		hasCaptcha: gate.hasCaptcha,
+		hasLoginWall: gate.hasLoginWall,
+		gateSeverity: gate.gateSeverity,
+		gateReasons: [...gate.gateReasons],
+	};
+}
+
+function broadcastTabGateStateToSidePanel(
+	tabId: number,
+	frameId: number,
+	mergedGate: GateState,
+	topFrameGate: GateState,
+): void {
+	const syncMsg: SyncTabGateStateMessage = {
+		type: "SYNC_TAB_GATE_STATE",
+		tabId,
+		frameId,
+		...cloneGateState(mergedGate),
+		topFrameGate: cloneGateState(topFrameGate),
+	};
+	sendRuntimeFireAndForget(syncMsg);
+}
+
+function broadcastElectedFrameToSidePanel(params: {
+	tabId: number;
+	summary: FrameScanSummary;
+	topFrameGate?: GateState;
+	editedFieldId?: string;
+	canUndo?: boolean;
+	undoableFieldCount?: number;
+}): void {
+	const syncMsg: SyncElectedFrameMessage = {
+		type: "SYNC_ELECTED_FRAME",
+		tabId: params.tabId,
+		summary: params.summary,
+	};
+	if (params.topFrameGate) syncMsg.topFrameGate = cloneGateState(params.topFrameGate);
+	if (params.editedFieldId) syncMsg.editedFieldId = params.editedFieldId;
+	if (typeof params.canUndo === "boolean") syncMsg.canUndo = params.canUndo;
+	if (typeof params.undoableFieldCount === "number") {
+		syncMsg.undoableFieldCount = params.undoableFieldCount;
+	}
+	sendRuntimeFireAndForget(syncMsg);
 }
 
 const AUTOFILL_CATEGORY_KEYS: ReadonlyArray<keyof AutofillCategories> = [
@@ -585,6 +613,48 @@ function mergeChildSummaryWithTopFrame(
 	};
 }
 
+function stampSummaryFrameId(summary: FrameScanSummary, frameId: number): FrameScanSummary {
+	return {
+		...summary,
+		frameId,
+		fields: summary.fields.map((field) => ({ ...field, frameId })),
+	};
+}
+
+function resolveTopFrameGateFromRecord(record: ElectedFrameRecord): GateState {
+	if (record.topFrameGate) return record.topFrameGate;
+	if (record.frameId === 0) {
+		return {
+			hasCaptcha: record.hasCaptcha,
+			hasLoginWall: record.hasLoginWall,
+			gateSeverity: record.gateSeverity,
+			gateReasons: [...record.gateReasons],
+		};
+	}
+	return EMPTY_GATE_STATE;
+}
+
+function buildElectedRecordBase(
+	summary: FrameScanSummary,
+	scoreSource: FrameScanSummary,
+	topFrameMetadata?: TopFrameJobMetadata,
+	base?: Partial<ElectedFrameRecord>,
+) {
+	return {
+		...base,
+		frameId: summary.frameId,
+		url: summary.url,
+		company: summary.company,
+		role: summary.role,
+		jobKey: summary.jobKey,
+		jobDescription: summary.jobDescription,
+		atsPlatform: summary.atsPlatform,
+		fieldCount: summary.fieldCount,
+		electionScore: scoreFrameSummary(scoreSource),
+		...(topFrameMetadata ? { topFrameMetadata } : {}),
+	};
+}
+
 async function setElectedFrame(
 	tabId: number,
 	summary: FrameScanSummary,
@@ -608,18 +678,7 @@ async function setElectedFrame(
 	return persistElectedFrameGateState({
 		tabId,
 		electedMap,
-		record: {
-			frameId: summary.frameId,
-			url: summary.url,
-			company: summary.company,
-			role: summary.role,
-			jobKey: summary.jobKey,
-			jobDescription: summary.jobDescription,
-			atsPlatform: summary.atsPlatform,
-			fieldCount: summary.fieldCount,
-			electionScore: scoreFrameSummary(summary),
-			...(topFrameMetadata ? { topFrameMetadata } : {}),
-		},
+		record: buildElectedRecordBase(summary, summary, topFrameMetadata),
 		topFrameGate,
 		frameGate,
 	});
@@ -1396,6 +1455,13 @@ export async function handleScanTab(message: ScanFrameMessage): Promise<ScanResu
 		if (elected.frameId !== 0) {
 			await syncTabGateStateToChildFrame(tabId, elected.frameId, topFrameGate);
 		}
+		broadcastElectedFrameToSidePanel({
+			tabId,
+			summary: elected,
+			topFrameGate,
+			canUndo: electedResult?.canUndo,
+			undoableFieldCount: electedResult?.undoableFieldCount,
+		});
 		void updateTabAttentionBadge(tabId, getAttentionSummary(elected.fields).attentionCount);
 		return {
 			type: "SCAN_RESULT",
@@ -2949,14 +3015,7 @@ export function handleBackgroundMessage(
 					const resolvedFrameId =
 						typeof sender.frameId === "number" ? sender.frameId : message.summary.frameId;
 					if (typeof targetTabId === "number") {
-						const incomingSummary: FrameScanSummary = {
-							...message.summary,
-							frameId: resolvedFrameId,
-							fields: message.summary.fields.map((field) => ({
-								...field,
-								frameId: resolvedFrameId,
-							})),
-						};
+						const incomingSummary = stampSummaryFrameId(message.summary, resolvedFrameId);
 
 						const scanUpdate = await withTabSessionLock(targetTabId, async () => {
 							syncLastKnownTabUrlsCacheRef();
@@ -2999,6 +3058,10 @@ export function handleBackgroundMessage(
 							let shouldUpdateBadge = false;
 							let scanContext: HandleScanResultContext = { isElectedFrame: false };
 							let pendingChildGateSync: { frameId: number; topFrameGate: GateState } | null = null;
+							let pendingElectedFrameBroadcast: {
+								summary: FrameScanSummary;
+								topFrameGate: GateState;
+							} | null = null;
 							let pendingSidePanelGateBroadcast: {
 								frameId: number;
 								mergedGate: GateState;
@@ -3043,18 +3106,31 @@ export function handleBackgroundMessage(
 									isTopFrameGateUpdate: true,
 									mergedGate,
 								};
-							} else if (isElectedFrame) {
+							} else if (
+								isElectedFrame ||
+								(elected !== undefined &&
+									resolvedFrameId !== 0 &&
+									scoreFrameSummary(incomingSummary) > scoreElectedFrameRecord(elected)) ||
+								(elected === undefined &&
+									(incomingSummary.fieldCount > 0 ||
+										incomingSummary.hasCaptcha ||
+										incomingSummary.hasLoginWall))
+							) {
 								const nextFrameGate = extractGateState(incomingSummary);
 								const nextTopFrameGate =
 									resolvedFrameId === 0
 										? nextFrameGate
-										: (elected.topFrameGate ?? EMPTY_GATE_STATE);
+										: elected
+											? resolveTopFrameGateFromRecord(elected)
+											: EMPTY_GATE_STATE;
 								const nextTopFrameMetadata =
 									resolvedFrameId === 0
 										? extractTopFrameMetadata(incomingSummary)
-										: resolveStoredTopFrameMetadata(elected);
+										: elected
+											? resolveStoredTopFrameMetadata(elected)
+											: undefined;
 								const mergedElectedSummary =
-									resolvedFrameId !== 0
+									elected && resolvedFrameId !== 0
 										? mergeChildSummaryWithTopFrame(
 												incomingSummary,
 												nextTopFrameMetadata,
@@ -3064,33 +3140,33 @@ export function handleBackgroundMessage(
 								const mergedGate = applyElectedFrameGateState({
 									tabId: targetTabId,
 									electedMap: snapshot.electedMap,
-									record: {
-										...elected,
-										url: mergedElectedSummary.url,
-										company: mergedElectedSummary.company,
-										role: mergedElectedSummary.role,
-										jobKey: mergedElectedSummary.jobKey,
-										jobDescription: mergedElectedSummary.jobDescription,
-										atsPlatform: mergedElectedSummary.atsPlatform,
-										fieldCount: mergedElectedSummary.fieldCount,
-										electionScore: scoreFrameSummary(incomingSummary),
-										...(nextTopFrameMetadata ? { topFrameMetadata: nextTopFrameMetadata } : {}),
-									},
+									record: buildElectedRecordBase(
+										mergedElectedSummary,
+										incomingSummary,
+										nextTopFrameMetadata,
+										isElectedFrame ? elected : undefined,
+									),
 									topFrameGate: nextTopFrameGate,
 									frameGate: nextFrameGate,
 								});
 								if (hasSessionStorage) {
 									sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
 								}
-								if (elected.frameId !== 0) {
-									pendingChildGateSync = {
-										frameId: elected.frameId,
+								if (elected) {
+									if (resolvedFrameId !== 0) {
+										pendingChildGateSync = {
+											frameId: resolvedFrameId,
+											topFrameGate: nextTopFrameGate,
+										};
+									}
+									pendingSidePanelGateBroadcast = {
+										frameId: resolvedFrameId,
+										mergedGate,
 										topFrameGate: nextTopFrameGate,
 									};
 								}
-								pendingSidePanelGateBroadcast = {
-									frameId: elected.frameId,
-									mergedGate,
+								pendingElectedFrameBroadcast = {
+									summary: mergedElectedSummary,
 									topFrameGate: nextTopFrameGate,
 								};
 								summaryForQueue = mergedElectedSummary;
@@ -3099,104 +3175,6 @@ export function handleBackgroundMessage(
 									isElectedFrame: true,
 									mergedGate,
 								};
-							} else if (elected !== undefined && resolvedFrameId !== 0) {
-								const incomingScore = scoreFrameSummary(incomingSummary);
-								const electedScore = scoreElectedFrameRecord(elected);
-								if (incomingScore > electedScore) {
-									const topFrameGate =
-										elected.topFrameGate ??
-										(elected.frameId === 0
-											? {
-													hasCaptcha: elected.hasCaptcha,
-													hasLoginWall: elected.hasLoginWall,
-													gateSeverity: elected.gateSeverity,
-													gateReasons: [...elected.gateReasons],
-												}
-											: EMPTY_GATE_STATE);
-									const childFrameGate = extractGateState(incomingSummary);
-									const topFrameMetadata = resolveStoredTopFrameMetadata(elected);
-									const promotedSummary = mergeChildSummaryWithTopFrame(
-										incomingSummary,
-										topFrameMetadata,
-										topFrameGate,
-									);
-									const mergedGate = applyElectedFrameGateState({
-										tabId: targetTabId,
-										electedMap: snapshot.electedMap,
-										record: {
-											frameId: resolvedFrameId,
-											url: promotedSummary.url,
-											company: promotedSummary.company,
-											role: promotedSummary.role,
-											jobKey: promotedSummary.jobKey,
-											jobDescription: promotedSummary.jobDescription,
-											atsPlatform: promotedSummary.atsPlatform,
-											fieldCount: promotedSummary.fieldCount,
-											electionScore: incomingScore,
-											...(topFrameMetadata ? { topFrameMetadata } : {}),
-										},
-										topFrameGate,
-										frameGate: childFrameGate,
-									});
-									if (hasSessionStorage) {
-										sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
-									}
-									pendingChildGateSync = {
-										frameId: resolvedFrameId,
-										topFrameGate,
-									};
-									pendingSidePanelGateBroadcast = {
-										frameId: resolvedFrameId,
-										mergedGate,
-										topFrameGate,
-									};
-									summaryForQueue = promotedSummary;
-									shouldUpdateBadge = true;
-									scanContext = {
-										isElectedFrame: true,
-										mergedGate,
-									};
-								}
-							} else if (elected === undefined) {
-								const hasActiveForm =
-									incomingSummary.fieldCount > 0 ||
-									incomingSummary.hasCaptcha ||
-									incomingSummary.hasLoginWall;
-								if (hasActiveForm) {
-									const summaryGate = extractGateState(incomingSummary);
-									const topFrameGate =
-										incomingSummary.frameId === 0 ? summaryGate : EMPTY_GATE_STATE;
-									const topFrameMetadata =
-										incomingSummary.frameId === 0
-											? extractTopFrameMetadata(incomingSummary)
-											: undefined;
-									const mergedGate = applyElectedFrameGateState({
-										tabId: targetTabId,
-										electedMap: snapshot.electedMap,
-										record: {
-											frameId: incomingSummary.frameId,
-											url: incomingSummary.url,
-											company: incomingSummary.company,
-											role: incomingSummary.role,
-											jobKey: incomingSummary.jobKey,
-											jobDescription: incomingSummary.jobDescription,
-											atsPlatform: incomingSummary.atsPlatform,
-											fieldCount: incomingSummary.fieldCount,
-											electionScore: scoreFrameSummary(incomingSummary),
-											...(topFrameMetadata ? { topFrameMetadata } : {}),
-										},
-										topFrameGate,
-										frameGate: summaryGate,
-									});
-									if (hasSessionStorage) {
-										sessionUpdates[ELECTED_FRAMES_KEY] = snapshot.electedMap;
-									}
-									shouldUpdateBadge = true;
-									scanContext = {
-										isElectedFrame: true,
-										mergedGate,
-									};
-								}
 							}
 
 							const overrideComparisonUrl =
@@ -3220,6 +3198,7 @@ export function handleBackgroundMessage(
 								shouldUpdateBadge,
 								scanContext,
 								pendingChildGateSync,
+								pendingElectedFrameBroadcast,
 								pendingSidePanelGateBroadcast,
 								activeOverrides,
 							};
@@ -3231,6 +3210,16 @@ export function handleBackgroundMessage(
 								scanUpdate.pendingChildGateSync.frameId,
 								scanUpdate.pendingChildGateSync.topFrameGate,
 							);
+						}
+						if (scanUpdate.pendingElectedFrameBroadcast) {
+							broadcastElectedFrameToSidePanel({
+								tabId: targetTabId,
+								summary: scanUpdate.pendingElectedFrameBroadcast.summary,
+								topFrameGate: scanUpdate.pendingElectedFrameBroadcast.topFrameGate,
+								editedFieldId: message.editedFieldId,
+								canUndo: message.canUndo,
+								undoableFieldCount: message.undoableFieldCount,
+							});
 						}
 						if (scanUpdate.pendingSidePanelGateBroadcast) {
 							broadcastTabGateStateToSidePanel(
@@ -3287,56 +3276,156 @@ export function handleBackgroundMessage(
 					await handleIncrementDictionaryUsage(message.matchedDictionaryEntryIds);
 					let shouldUpdateBadge = false;
 					let fillContext: HandleFillCompleteContext = { isElectedFrame: false };
+					let pendingElectedFrameBroadcast: {
+						summary: FrameScanSummary;
+						topFrameGate: GateState;
+					} | null = null;
 					if (typeof targetTabId === "number") {
-						const electedMap = await getElectedFramesMap();
-						const elected = electedMap[String(targetTabId)];
-						const fillGate = extractFillCompleteGateState(message);
-						const isNonElectedFrame = elected !== undefined && elected.frameId !== resolvedFrameId;
-						const isTopFrameWithChildElected =
-							elected !== undefined && resolvedFrameId === 0 && elected.frameId !== 0;
+						const stampedSummary = message.summary
+							? stampSummaryFrameId(message.summary, resolvedFrameId)
+							: undefined;
+						const fillUpdate = await withTabSessionLock(targetTabId, async () => {
+							const electedMap = await getElectedFramesMap();
+							const elected = electedMap[String(targetTabId)];
+							const fillGate = extractFillCompleteGateState(message);
+							const isNonElectedFrame =
+								elected !== undefined && elected.frameId !== resolvedFrameId;
+							const isTopFrameWithChildElected =
+								elected !== undefined && resolvedFrameId === 0 && elected.frameId !== 0;
+							const hasDetectedFields =
+								(stampedSummary?.fieldCount ?? 0) > 0 ||
+								message.totalCount > 0 ||
+								message.filledCount > 0 ||
+								message.missingFields.length > 0;
+							const isPromotableChildFill =
+								isNonElectedFrame &&
+								resolvedFrameId !== 0 &&
+								!message.cancelled &&
+								!message.error &&
+								hasDetectedFields;
 
-						if (isTopFrameWithChildElected && isBlockingGate(fillGate)) {
-							const mergedGate = await persistElectedFrameGateState({
-								tabId: targetTabId,
-								electedMap,
-								record: elected,
-								topFrameGate: fillGate,
-								syncChildFrame: true,
-								broadcastToSidePanel: true,
-							});
-							fillContext = {
-								isElectedFrame: false,
-								isTopFrameGateUpdate: true,
-								mergedGate,
-							};
-						} else if (!isNonElectedFrame) {
-							let mergedGate = fillGate;
-							if (elected !== undefined) {
-								const storedTopFrameGate =
-									resolvedFrameId === 0 ? fillGate : (elected.topFrameGate ?? EMPTY_GATE_STATE);
-								mergedGate =
-									resolvedFrameId === 0 ? fillGate : mergeGateStates(fillGate, storedTopFrameGate);
-							} else {
+							let nextShouldUpdateBadge = false;
+							let nextFillContext: HandleFillCompleteContext = { isElectedFrame: false };
+							let nextPendingElectedFrameBroadcast: {
+								summary: FrameScanSummary;
+								topFrameGate: GateState;
+							} | null = null;
+
+							if (isTopFrameWithChildElected && isBlockingGate(fillGate)) {
+								const mergedGate = await persistElectedFrameGateState({
+									tabId: targetTabId,
+									electedMap,
+									record: elected,
+									topFrameGate: fillGate,
+									syncChildFrame: true,
+									broadcastToSidePanel: true,
+								});
+								nextFillContext = {
+									isElectedFrame: false,
+									isTopFrameGateUpdate: true,
+									mergedGate,
+								};
+							} else if (isPromotableChildFill || !isNonElectedFrame) {
+								let mergedGate = fillGate;
 								const hasActiveForm =
-									(message.summary !== undefined &&
-										(message.summary.fieldCount > 0 ||
-											message.summary.hasCaptcha ||
-											message.summary.hasLoginWall)) ||
-									message.totalCount > 0;
-								if (message.summary && hasActiveForm) {
-									const electedGate = await setElectedFrame(targetTabId, {
-										...message.summary,
-										frameId: resolvedFrameId,
+									Boolean(stampedSummary) &&
+									(elected !== undefined ||
+										(stampedSummary?.fieldCount ?? 0) > 0 ||
+										Boolean(stampedSummary?.hasCaptcha) ||
+										Boolean(stampedSummary?.hasLoginWall) ||
+										message.totalCount > 0);
+								if (stampedSummary && hasActiveForm) {
+									const nextFrameGate = mergeGateStates(extractGateState(stampedSummary), fillGate);
+									const nextTopFrameGate =
+										resolvedFrameId === 0
+											? nextFrameGate
+											: elected
+												? resolveTopFrameGateFromRecord(elected)
+												: EMPTY_GATE_STATE;
+									const topFrameMetadata =
+										resolvedFrameId === 0
+											? extractTopFrameMetadata(stampedSummary)
+											: elected
+												? resolveStoredTopFrameMetadata(elected)
+												: undefined;
+									const mergedSummary =
+										resolvedFrameId !== 0
+											? mergeChildSummaryWithTopFrame(
+													stampedSummary,
+													topFrameMetadata,
+													nextTopFrameGate,
+												)
+											: stampedSummary;
+									mergedGate = await persistElectedFrameGateState({
+										tabId: targetTabId,
+										electedMap,
+										record: buildElectedRecordBase(
+											mergedSummary,
+											stampedSummary,
+											topFrameMetadata,
+											isPromotableChildFill ? undefined : elected,
+										),
+										topFrameGate: nextTopFrameGate,
+										frameGate: nextFrameGate,
+										syncChildFrame: isPromotableChildFill,
+										broadcastToSidePanel: isPromotableChildFill,
 									});
-									mergedGate = mergeGateStates(electedGate, fillGate);
+									nextPendingElectedFrameBroadcast = {
+										summary: { ...mergedSummary, ...mergedGate },
+										topFrameGate: nextTopFrameGate,
+									};
+								} else if (elected !== undefined) {
+									const storedTopFrameGate =
+										resolvedFrameId === 0 ? fillGate : resolveTopFrameGateFromRecord(elected);
+									if (isPromotableChildFill) {
+										const topFrameMetadata = resolveStoredTopFrameMetadata(elected);
+										mergedGate = await persistElectedFrameGateState({
+											tabId: targetTabId,
+											electedMap,
+											record: {
+												...elected,
+												frameId: resolvedFrameId,
+												url: sender.url ?? elected.url,
+												fieldCount: Math.max(
+													message.totalCount,
+													message.filledCount + message.missingFields.length,
+												),
+												...(topFrameMetadata ? { topFrameMetadata } : {}),
+											},
+											topFrameGate: storedTopFrameGate,
+											frameGate: fillGate,
+											syncChildFrame: true,
+											broadcastToSidePanel: true,
+										});
+									} else {
+										mergedGate =
+											resolvedFrameId === 0
+												? fillGate
+												: mergeGateStates(fillGate, storedTopFrameGate);
+									}
 								}
+								nextFillContext = { isElectedFrame: true, mergedGate };
+								nextShouldUpdateBadge = true;
 							}
-							fillContext = {
-								isElectedFrame: true,
-								mergedGate,
+
+							return {
+								shouldUpdateBadge: nextShouldUpdateBadge,
+								fillContext: nextFillContext,
+								pendingElectedFrameBroadcast: nextPendingElectedFrameBroadcast,
 							};
-							shouldUpdateBadge = true;
-						}
+						});
+						shouldUpdateBadge = fillUpdate.shouldUpdateBadge;
+						fillContext = fillUpdate.fillContext;
+						pendingElectedFrameBroadcast = fillUpdate.pendingElectedFrameBroadcast;
+					}
+					if (typeof targetTabId === "number" && pendingElectedFrameBroadcast) {
+						broadcastElectedFrameToSidePanel({
+							tabId: targetTabId,
+							summary: pendingElectedFrameBroadcast.summary,
+							topFrameGate: pendingElectedFrameBroadcast.topFrameGate,
+							canUndo: message.canUndo,
+							undoableFieldCount: message.undoableFieldCount,
+						});
 					}
 					await queueOrchestrator.handleFillComplete(message, targetTabId, fillContext);
 					if (typeof targetTabId === "number" && shouldUpdateBadge) {
