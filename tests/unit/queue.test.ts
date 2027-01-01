@@ -1344,6 +1344,7 @@ describe("queue recovery actions and guarded transitions", () => {
 						tabId: 42,
 						status: "filled",
 						reason: "",
+						hasCompletedFill: true,
 						updatedAt: nowIso,
 					},
 				],
@@ -1401,6 +1402,7 @@ describe("queue recovery actions and guarded transitions", () => {
 					tabId: 10,
 					status: "needs_user_check",
 					reason: "Sign-in required",
+					hasCompletedFill: false,
 					updatedAt: nowIso,
 				},
 				{
@@ -1413,6 +1415,7 @@ describe("queue recovery actions and guarded transitions", () => {
 					tabId: 11,
 					status: "failed",
 					reason: "Could not scan job page.",
+					hasCompletedFill: false,
 					updatedAt: nowIso,
 				},
 				{
@@ -1425,6 +1428,7 @@ describe("queue recovery actions and guarded transitions", () => {
 					tabId: 12,
 					status: "filled",
 					reason: "",
+					hasCompletedFill: true,
 					updatedAt: nowIso,
 				},
 				{
@@ -1437,6 +1441,7 @@ describe("queue recovery actions and guarded transitions", () => {
 					tabId: null,
 					status: "skipped",
 					reason: "",
+					hasCompletedFill: false,
 					updatedAt: nowIso,
 				},
 			],
@@ -1481,6 +1486,7 @@ describe("queue recovery actions and guarded transitions", () => {
 								tabId: null,
 								status: "pending" as const,
 								reason: "",
+								hasCompletedFill: false,
 								updatedAt: nowIso,
 							}));
 						currentState = { ...currentState, items: [...currentState.items, ...added] };
@@ -1945,6 +1951,7 @@ describe("serialized queue mutations, tab rebinding, and single-channel FILL_COM
 					tabId: 10,
 					status: "needs_user_check",
 					reason: "Tab closed",
+					hasCompletedFill: false,
 					updatedAt: "2026-01-01T00:00:00.000Z",
 				},
 			],
@@ -3986,6 +3993,7 @@ describe("bidirectional queue status reconciliation", () => {
 					tabId: 777,
 					status: "needs_user_check",
 					reason: "Legacy review reason",
+					hasCompletedFill: false,
 					updatedAt: "2026-01-01T00:00:00.000Z",
 				},
 			],
@@ -4018,11 +4026,15 @@ describe("bidirectional queue status reconciliation", () => {
 			random: () => 0.5,
 		});
 
+		let fillCalls = 0;
 		const orchestrator = createBackgroundQueueOrchestrator({
 			engine,
 			alarms: mock.chromeApi.alarms,
 			scanTab: async (tabId) => ({ ...makeScanResult({ fieldCount: 3 }), tabId }),
-			forwardFillFrame: async () => ({ ok: true }),
+			forwardFillFrame: async () => {
+				fillCalls += 1;
+				return { ok: true };
+			},
 			scanRetryDelaysMs: [],
 		});
 
@@ -4135,7 +4147,8 @@ describe("bidirectional queue status reconciliation", () => {
 		expect(afterResolved.items[0]?.needsUserCheckKind).toBeUndefined();
 		expect(badgeCounts.at(-1)).toBe(0);
 
-		// Gate-based needs_user_check also promotes back to filled on clean scan
+		// Post-fill gate-based needs_user_check (hasCompletedFill === true) promotes back to filled on clean scan without re-running autofill
+		expect((await orchestrator.getState()).items[0]?.hasCompletedFill).toBe(true);
 		await orchestrator.handleFillComplete(
 			makeFillComplete({
 				tabId,
@@ -4148,6 +4161,7 @@ describe("bidirectional queue status reconciliation", () => {
 			tabId,
 		);
 		expect((await orchestrator.getState()).items[0]?.needsUserCheckKind).toBe("gate");
+		expect((await orchestrator.getState()).items[0]?.hasCompletedFill).toBe(true);
 
 		await orchestrator.handleScanResult(
 			makeScanResult({ frameId: 0, fieldCount: 1, fields: [cleanField] }),
@@ -4157,6 +4171,8 @@ describe("bidirectional queue status reconciliation", () => {
 		const afterGateResolved = await orchestrator.getState();
 		expect(afterGateResolved.items[0]?.status).toBe("filled");
 		expect(afterGateResolved.items[0]?.needsUserCheckKind).toBeUndefined();
+		expect(afterGateResolved.items[0]?.hasCompletedFill).toBe(true);
+		expect(fillCalls).toBe(0);
 	});
 
 	it("clears needsUserCheckKind on filled, filling, failed, pending, skipped, and submitted transitions", async () => {
@@ -4552,6 +4568,7 @@ describe("bidirectional queue status reconciliation", () => {
 					status: "needs_user_check",
 					reason: "Resume PDF not attached",
 					needsUserCheckKind: "other",
+					hasCompletedFill: false,
 					updatedAt: "2026-01-01T00:00:00.000Z",
 				},
 				{
@@ -4564,6 +4581,7 @@ describe("bidirectional queue status reconciliation", () => {
 					tabId: 802,
 					status: "needs_user_check",
 					reason: "Legacy review hold",
+					hasCompletedFill: false,
 					updatedAt: "2026-01-01T00:00:00.000Z",
 				},
 			],
@@ -4765,6 +4783,310 @@ describe("bidirectional queue status reconciliation", () => {
 		expect(afterChildWhileGated.items[0]?.status).toBe("needs_user_check");
 		expect(afterChildWhileGated.items[0]?.reason).toBe("Sign-in required");
 		expect(afterChildWhileGated.items[0]?.needsUserCheckKind).toBe("gate");
+	});
+
+	it("triggers autofill on pre-fill login wall clearance for optional/unmarked forms instead of silently marking filled", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const badgeCounts: number[] = [];
+		const fillMessages: FillFrameMessage[] = [];
+
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			onBadgeCountChange: (count) => {
+				badgeCounts.push(count);
+			},
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanTab: async (tabId) => ({
+				...makeScanResult({ frameId: 0, fieldCount: 0, hasLoginWall: true }),
+				tabId,
+			}),
+			forwardFillFrame: async (message) => {
+				fillMessages.push(message);
+				return makeFillComplete({
+					tabId: message.tabId,
+					frameId: message.frameId,
+					fillRunId: `post-login-fill-${fillMessages.length}`,
+					filledCount: 2,
+					totalCount: 2,
+				});
+			},
+			scanRetryDelaysMs: [],
+		});
+
+		await orchestrator.addUrls(["https://boards.greenhouse.io/acme/jobs/login-only-optional"]);
+		const started = await orchestrator.startQueue();
+		const tabId = started.items[0]?.tabId ?? -1;
+
+		// Initial tab load hits pre-fill login wall -> needs_user_check ("gate"), hasCompletedFill === false
+		await orchestrator.handleTabUpdated(tabId, { status: "complete" });
+		const afterGate = await orchestrator.getState();
+		expect(afterGate.items[0]?.status).toBe("needs_user_check");
+		expect(afterGate.items[0]?.needsUserCheckKind).toBe("gate");
+		expect(afterGate.items[0]?.reason).toBe("Sign-in required");
+		expect(afterGate.items[0]?.hasCompletedFill).toBe(false);
+		expect(fillMessages).toHaveLength(0);
+		expect(badgeCounts.at(-1)).toBe(1);
+
+		// User signs in -> form has only optional/unmarked fields (attentionCount === 0)
+		const optionalField = DetectedFieldSchema.parse({
+			fieldId: "f-linkedin",
+			frameId: 7,
+			label: "LinkedIn Profile",
+			name: "linkedin",
+			id: "linkedin",
+			kind: "url",
+			required: false,
+			filled: false,
+			selector: "#linkedin",
+		});
+
+		await orchestrator.handleScanResult(
+			makeScanResult({ frameId: 7, fieldCount: 1, fields: [optionalField] }),
+			tabId,
+			{ isElectedFrame: true },
+		);
+
+		expect(fillMessages).toHaveLength(1);
+		expect(fillMessages[0]?.tabId).toBe(tabId);
+		expect(fillMessages[0]?.frameId).toBe(7);
+
+		const afterClear = await orchestrator.getState();
+		expect(afterClear.items[0]?.status).toBe("filled");
+		expect(afterClear.items[0]?.needsUserCheckKind).toBeUndefined();
+		expect(afterClear.items[0]?.hasCompletedFill).toBe(true);
+		expect(badgeCounts.at(-1)).toBe(0);
+	});
+
+	it("triggers autofill on pre-fill CAPTCHA clearance even when revealed form has unfilled required fields", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const fillMessages: FillFrameMessage[] = [];
+
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const missingEmail = DetectedFieldSchema.parse({
+			fieldId: "f-email",
+			frameId: 0,
+			label: "Email",
+			name: "email",
+			id: "email",
+			kind: "email",
+			required: true,
+			filled: false,
+			selector: "#email",
+		});
+		const optionalNote = DetectedFieldSchema.parse({
+			fieldId: "f-note",
+			frameId: 0,
+			label: "Note",
+			name: "note",
+			id: "note",
+			kind: "textarea",
+			required: false,
+			filled: false,
+			selector: "#note",
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanTab: async (tabId) => ({
+				...makeScanResult({ frameId: 0, fieldCount: 0, hasCaptcha: true }),
+				tabId,
+			}),
+			forwardFillFrame: async (message) => {
+				fillMessages.push(message);
+				return makeFillComplete({
+					tabId: message.tabId,
+					frameId: message.frameId,
+					fillRunId: `post-captcha-fill-${fillMessages.length}`,
+					filledCount: 2,
+					totalCount: 2,
+				});
+			},
+			scanRetryDelaysMs: [],
+		});
+
+		await orchestrator.addUrls(["https://boards.greenhouse.io/acme/jobs/captcha-required"]);
+		const started = await orchestrator.startQueue();
+		const tabId = started.items[0]?.tabId ?? -1;
+
+		await orchestrator.handleTabUpdated(tabId, { status: "complete" });
+		const afterCaptcha = await orchestrator.getState();
+		expect(afterCaptcha.items[0]?.status).toBe("needs_user_check");
+		expect(afterCaptcha.items[0]?.needsUserCheckKind).toBe("gate");
+		expect(afterCaptcha.items[0]?.hasCompletedFill).toBe(false);
+		expect(fillMessages).toHaveLength(0);
+
+		// CAPTCHA clears onto form with unfilled required + optional fields (attentionCount > 0)
+		// Must trigger autofill instead of rewriting hold to "attention" without filling
+		await orchestrator.handleScanResult(
+			makeScanResult({ frameId: 0, fieldCount: 2, fields: [missingEmail, optionalNote] }),
+			tabId,
+			{ isElectedFrame: true },
+		);
+
+		expect(fillMessages).toHaveLength(1);
+		const afterClear = await orchestrator.getState();
+		expect(afterClear.items[0]?.status).toBe("filled");
+		expect(afterClear.items[0]?.hasCompletedFill).toBe(true);
+	});
+
+	it("keeps hasCompletedFill false on pre-fill blockedByGate abort, deduplicates SCAN_RESULT bursts, preserves single-in-flight pacing, and resets on retryItem", async () => {
+		const store = createLocalStore(createMemoryStorageBackend());
+		const mock = createMockChromeApi();
+		const fillMessages: FillFrameMessage[] = [];
+		let resolveDelayedFill: ((value: FillCompleteMessage) => void) | null = null;
+
+		const engine = createTabQueueEngine({
+			store,
+			chromeApi: mock.chromeApi,
+			now: () => 1_700_000_000_000,
+			random: () => 0.5,
+		});
+
+		const orchestrator = createBackgroundQueueOrchestrator({
+			engine,
+			alarms: mock.chromeApi.alarms,
+			scanTab: async (tabId) => ({
+				...makeScanResult({ frameId: 0, fieldCount: 1 }),
+				tabId,
+			}),
+			forwardFillFrame: async (message) => {
+				fillMessages.push(message);
+				return await new Promise<FillCompleteMessage>((resolve) => {
+					resolveDelayedFill = resolve;
+				});
+			},
+			scanRetryDelaysMs: [],
+		});
+
+		await orchestrator.addUrls([
+			"https://boards.greenhouse.io/acme/jobs/burst-1",
+			"https://boards.greenhouse.io/acme/jobs/burst-2",
+			"https://boards.greenhouse.io/acme/jobs/burst-3",
+		]);
+		const started = await orchestrator.startQueue();
+		const tab1 = started.items[0]?.tabId ?? -1;
+
+		// Pre-fill blockedByGate abort via handleFillComplete keeps hasCompletedFill === false
+		await orchestrator.handleFillComplete(
+			makeFillComplete({
+				tabId: tab1,
+				fillRunId: "prefill-blocked-1",
+				filledCount: 0,
+				totalCount: 0,
+				blockedByGate: true,
+				hasCaptcha: true,
+			}),
+			tab1,
+		);
+		const afterBlocked = await orchestrator.getState();
+		expect(afterBlocked.items[0]?.status).toBe("needs_user_check");
+		expect(afterBlocked.items[0]?.needsUserCheckKind).toBe("gate");
+		expect(afterBlocked.items[0]?.hasCompletedFill).toBe(false);
+
+		// Advance queue so tab 2 is currently opening (in-flight)
+		await orchestrator.handleAlarm(QUEUE_ALARM_NAME);
+		const whileTab2Opening = await orchestrator.getState();
+		expect(whileTab2Opening.items[1]?.status).toBe("opening");
+		expect(whileTab2Opening.items[2]?.status).toBe("pending");
+		const createdTabCountBeforeBurst = mock.createdTabs.length;
+		const cooldownCountBeforeBurst = mock.alarmsCreated.filter(
+			(alarm) => alarm.name === QUEUE_ALARM_NAME,
+		).length;
+
+		// Fire rapid burst of clean SCAN_RESULT events for tab 1 while tab 2 is in flight
+		const optionalField = DetectedFieldSchema.parse({
+			fieldId: "f-website",
+			frameId: 0,
+			label: "Website",
+			name: "website",
+			id: "website",
+			kind: "url",
+			required: false,
+			filled: false,
+			selector: "#website",
+		});
+		const burstScan = makeScanResult({ frameId: 0, fieldCount: 1, fields: [optionalField] });
+		const burstPromises = [
+			orchestrator.handleScanResult(burstScan, tab1, { isElectedFrame: true }),
+			orchestrator.handleScanResult(burstScan, tab1, { isElectedFrame: true }),
+			orchestrator.handleScanResult(burstScan, tab1, { isElectedFrame: true }),
+		];
+
+		// Allow async state reads to settle so first call dispatches forwardFillFrame
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(fillMessages).toHaveLength(1);
+		expect(fillMessages[0]?.tabId).toBe(tab1);
+
+		// Complete the delayed autofill for tab 1
+		const resolveFill = resolveDelayedFill as ((value: FillCompleteMessage) => void) | null;
+		if (!resolveFill) {
+			throw new Error("Expected delayed fill resolver");
+		}
+		resolveFill(
+			makeFillComplete({
+				tabId: tab1,
+				frameId: 0,
+				fillRunId: "post-blocked-fill-1",
+				filledCount: 1,
+				totalCount: 1,
+			}),
+		);
+		await Promise.all(burstPromises);
+
+		// Tab 1 is now filled with hasCompletedFill === true, while Tab 2 remains opening and Tab 3 was NOT opened
+		const afterTab1Filled = await orchestrator.getState();
+		expect(afterTab1Filled.items[0]?.status).toBe("filled");
+		expect(afterTab1Filled.items[0]?.hasCompletedFill).toBe(true);
+		expect(afterTab1Filled.items[1]?.status).toBe("opening");
+		expect(afterTab1Filled.items[2]?.status).toBe("pending");
+		expect(mock.createdTabs.length).toBe(createdTabCountBeforeBurst);
+		expect(mock.alarmsCreated.filter((alarm) => alarm.name === QUEUE_ALARM_NAME).length).toBe(
+			cooldownCountBeforeBurst,
+		);
+
+		// retryItem resets hasCompletedFill back to false
+		const item1Id = afterTab1Filled.items[0]?.id ?? "";
+		const retried = await orchestrator.retryItem(item1Id);
+		expect(retried.state.items[0]?.status).toBe("pending");
+		expect(retried.state.items[0]?.hasCompletedFill).toBe(false);
+
+		// Legacy persisted QueueState without hasCompletedFill defaults to false
+		const parsedLegacy = QueueStateSchema.parse({
+			schemaVersion: 2,
+			groupId: null,
+			activeIndex: 0,
+			status: "completed",
+			nextRunAt: null,
+			items: [
+				{
+					id: "legacy-no-flag",
+					url: "https://boards.greenhouse.io/acme/jobs/legacy",
+					canonicalUrl: "https://boards.greenhouse.io/acme/jobs/legacy",
+					tabId: 901,
+					status: "needs_user_check",
+					reason: "Sign-in required",
+					needsUserCheckKind: "gate",
+					updatedAt: "2026-01-01T00:00:00.000Z",
+				},
+			],
+		});
+		expect(parsedLegacy.items[0]?.hasCompletedFill).toBe(false);
 	});
 });
 

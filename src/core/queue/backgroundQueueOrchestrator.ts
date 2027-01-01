@@ -518,6 +518,38 @@ export function createBackgroundQueueOrchestrator(
 		return (await findOpeningItem(tabId)) !== undefined;
 	}
 
+	async function dispatchFillFrame(tabId: number, frameId: number): Promise<void> {
+		const fillMessage: FillFrameMessage = {
+			type: "FILL_FRAME",
+			tabId,
+			frameId,
+			variantId: null,
+			overwriteExisting: false,
+			replaceDocuments: false,
+		};
+
+		try {
+			const response = await forwardFillFrame(fillMessage);
+			const parsedComplete = FillCompleteMessageSchema.safeParse(response);
+			if (parsedComplete.success) {
+				await handleFillComplete(parsedComplete.data, tabId, { isElectedFrame: true });
+				return;
+			}
+			const responseError = extractResponseError(response);
+			if (responseError) {
+				const nextState = await engine.markTabNeedsUserCheck(tabId, responseError, "other");
+				await syncTimeoutAlarmForState(nextState);
+			}
+		} catch {
+			const nextState = await engine.markTabNeedsUserCheck(
+				tabId,
+				"Could not start autofill on this tab. Open the tab to review or retry.",
+				"other",
+			);
+			await syncTimeoutAlarmForState(nextState);
+		}
+	}
+
 	async function handleScanResult(
 		message: ScanResultMessage,
 		senderTabId?: number,
@@ -574,37 +606,72 @@ export function createBackgroundQueueOrchestrator(
 			return;
 		}
 
+		const isPreFillGateHold =
+			item.status === "needs_user_check" &&
+			item.needsUserCheckKind === "gate" &&
+			!item.hasCompletedFill;
 		const isReconcilableNeedsCheck =
 			item.status === "needs_user_check" &&
-			(item.needsUserCheckKind === "attention" || item.needsUserCheckKind === "gate");
+			(item.needsUserCheckKind === "attention" ||
+				(item.needsUserCheckKind === "gate" && item.hasCompletedFill === true));
 		const canReconcileScanItem = item.status === "filled" || isReconcilableNeedsCheck;
 
 		const reconcileNeedsUserCheck = async (
 			nextReason: string,
 			nextKind: "attention" | "gate",
+			hasCompletedFill?: boolean,
 		): Promise<void> => {
 			const trimmedReason = nextReason.trim();
 			if (
 				item.status === "needs_user_check" &&
 				item.needsUserCheckKind === nextKind &&
-				item.reason.trim() === trimmedReason
+				item.reason.trim() === trimmedReason &&
+				(hasCompletedFill === undefined || item.hasCompletedFill === hasCompletedFill)
 			) {
 				return;
 			}
-			await engine.markTabNeedsUserCheck(tabId, trimmedReason, nextKind);
+			await engine.markTabNeedsUserCheck(
+				tabId,
+				trimmedReason,
+				nextKind,
+				hasCompletedFill !== undefined ? { hasCompletedFill } : undefined,
+			);
 		};
+
+		if (isPreFillGateHold) {
+			if (hasBlockingGate) {
+				const gateReason =
+					effectiveGate.hasLoginWall && !effectiveGate.hasCaptcha
+						? "Sign-in required"
+						: "CAPTCHA detected";
+				await reconcileNeedsUserCheck(gateReason, "gate");
+				return;
+			}
+
+			if (!isElectedFrame || message.summary.fieldCount <= 0 || processingTabIds.has(tabId)) {
+				return;
+			}
+
+			processingTabIds.add(tabId);
+			try {
+				await dispatchFillFrame(tabId, message.summary.frameId);
+			} finally {
+				processingTabIds.delete(tabId);
+			}
+			return;
+		}
 
 		if (hasBlockingGate && canReconcileScanItem) {
 			const gateReason =
 				effectiveGate.hasLoginWall && !effectiveGate.hasCaptcha
 					? "Sign-in required"
 					: "CAPTCHA detected";
-			await reconcileNeedsUserCheck(gateReason, "gate");
+			await reconcileNeedsUserCheck(gateReason, "gate", true);
 			return;
 		}
 
 		if (hasAttentionIssues && canReconcileScanItem) {
-			await reconcileNeedsUserCheck(formatScanAttentionReason(attentionSummary), "attention");
+			await reconcileNeedsUserCheck(formatScanAttentionReason(attentionSummary), "attention", true);
 			return;
 		}
 
@@ -698,7 +765,14 @@ export function createBackgroundQueueOrchestrator(
 		} else {
 			const reviewCheck = collectNeedsUserCheckReason(message);
 			if (reviewCheck) {
-				nextState = await engine.markTabNeedsUserCheck(tabId, reviewCheck.reason, reviewCheck.kind);
+				nextState = await engine.markTabNeedsUserCheck(
+					tabId,
+					reviewCheck.reason,
+					reviewCheck.kind,
+					{
+						hasCompletedFill: true,
+					},
+				);
 			} else {
 				nextState = await engine.markTabFilled(tabId);
 			}
@@ -839,35 +913,7 @@ export function createBackgroundQueueOrchestrator(
 			});
 			await syncTimeoutAlarmForState(fillingState);
 
-			const fillMessage: FillFrameMessage = {
-				type: "FILL_FRAME",
-				tabId,
-				frameId: summary.frameId,
-				variantId: null,
-				overwriteExisting: false,
-				replaceDocuments: false,
-			};
-
-			try {
-				const response = await forwardFillFrame(fillMessage);
-				const parsedComplete = FillCompleteMessageSchema.safeParse(response);
-				if (parsedComplete.success) {
-					await handleFillComplete(parsedComplete.data, tabId, { isElectedFrame: true });
-					return;
-				}
-				const responseError = extractResponseError(response);
-				if (responseError) {
-					const nextState = await engine.markTabNeedsUserCheck(tabId, responseError, "other");
-					await syncTimeoutAlarmForState(nextState);
-				}
-			} catch {
-				const nextState = await engine.markTabNeedsUserCheck(
-					tabId,
-					"Could not start autofill on this tab. Open the tab to review or retry.",
-					"other",
-				);
-				await syncTimeoutAlarmForState(nextState);
-			}
+			await dispatchFillFrame(tabId, summary.frameId);
 		} finally {
 			readiness.cancel();
 			if (activeReadinessByTabId.get(tabId) === readiness) {
