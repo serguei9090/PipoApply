@@ -550,6 +550,169 @@ describe("auto-save guardrails and session tracking", () => {
 		expect(batchMsgs[0]?.items.map((i) => i.label)).toEqual(["Notice period"]);
 		expect(batchMsgs[0]?.items[0]?.answerValue).toBe("3 weeks");
 	});
+
+	test("content script records manual ARIA checkbox clicks, label clicks, and Space/Enter toggles for session auto-save", async () => {
+		const env = setupDomGlobals("https://boards.greenhouse.io/embed/job_app?for=acmecorp");
+		activeCleanup = env.cleanup;
+		const mem = createMemoryChromeStorage();
+		const sentMessages: unknown[] = [];
+
+		Object.assign(globalThis, {
+			chrome: {
+				storage: {
+					local: mem.area,
+					session: mem.area,
+					onChanged: { addListener: () => {}, removeListener: () => {} },
+				},
+				runtime: {
+					id: "test-ext-id",
+					onMessage: { addListener: () => {} },
+					sendMessage: async (msg: unknown) => {
+						sentMessages.push(msg);
+						return { ok: true };
+					},
+				},
+			},
+		});
+
+		await localStore.setSettings(
+			ExtensionSettingsSchema.parse({ showOverlay: false, autoSaveAnswers: true }),
+		);
+
+		env.doc.body.innerHTML = `
+			<form id="aria-autosave-form">
+				<div
+					id="cb_click"
+					role="checkbox"
+					aria-checked="false"
+					aria-label="Willing to travel up to 25%"
+					tabindex="0"
+				></div>
+
+				<label id="cb_label_for" for="cb_from_label">Open to hybrid schedule</label>
+				<div
+					id="cb_from_label"
+					role="checkbox"
+					aria-checked="false"
+					tabindex="0"
+				></div>
+
+				<div
+					id="cb_space"
+					role="checkbox"
+					aria-checked="false"
+					aria-label="Have active security clearance"
+					tabindex="0"
+				></div>
+
+				<div
+					id="cb_enter"
+					role="checkbox"
+					aria-checked="false"
+					aria-label="Comfortable with on-call rotation"
+					tabindex="0"
+				></div>
+
+				<div
+					id="cb_disabled"
+					role="checkbox"
+					aria-checked="false"
+					aria-disabled="true"
+					aria-label="Disabled preference option"
+					tabindex="0"
+				></div>
+
+				<div
+					id="cb_unchecked"
+					role="checkbox"
+					aria-checked="true"
+					aria-label="Prefer weekend shifts"
+					tabindex="0"
+				></div>
+
+				<div
+					id="cb_native_wrapper"
+					role="checkbox"
+					aria-checked="true"
+					aria-label="Open to international relocation"
+				>
+					<input id="native_wrapped_cb" type="checkbox" checked />
+				</div>
+
+				<button id="submit_aria_btn" type="submit">Submit Application</button>
+			</form>
+		`;
+
+		const toggleChecked = (el: HTMLElement) => {
+			const next = el.getAttribute("aria-checked") === "true" ? "false" : "true";
+			el.setAttribute("aria-checked", next);
+		};
+
+		const cbClick = env.doc.getElementById("cb_click") as HTMLElement;
+		const cbLabelFor = env.doc.getElementById("cb_label_for") as HTMLLabelElement;
+		const cbFromLabel = env.doc.getElementById("cb_from_label") as HTMLElement;
+		const cbSpace = env.doc.getElementById("cb_space") as HTMLElement;
+		const cbEnter = env.doc.getElementById("cb_enter") as HTMLElement;
+		const cbDisabled = env.doc.getElementById("cb_disabled") as HTMLElement;
+		const cbUnchecked = env.doc.getElementById("cb_unchecked") as HTMLElement;
+		const cbNativeWrapper = env.doc.getElementById("cb_native_wrapper") as HTMLElement;
+
+		// Bubble-phase handlers run AFTER content.ts capture-phase listeners to verify deferRefresh
+		cbClick.addEventListener("click", () => toggleChecked(cbClick));
+		cbLabelFor.addEventListener("click", () => toggleChecked(cbFromLabel));
+		cbSpace.addEventListener("keydown", (e) => {
+			if ((e as KeyboardEvent).key === " ") toggleChecked(cbSpace);
+		});
+		cbEnter.addEventListener("keydown", (e) => {
+			if ((e as KeyboardEvent).key === "Enter") toggleChecked(cbEnter);
+		});
+		cbUnchecked.addEventListener("click", () => toggleChecked(cbUnchecked));
+
+		const { initContentScript } = await import("../../src/entrypoints/content");
+		initContentScript();
+		await new Promise((r) => setTimeout(r, 20));
+
+		const dispatchClick = (el: HTMLElement) => {
+			const ev = new env.win.MouseEvent("click", { bubbles: true });
+			Object.defineProperty(ev, "isTrusted", { value: true });
+			el.dispatchEvent(ev as unknown as Event);
+		};
+		const dispatchKey = (el: HTMLElement, key: string) => {
+			const ev = new env.win.KeyboardEvent("keydown", { key, bubbles: true });
+			Object.defineProperty(ev, "isTrusted", { value: true });
+			el.dispatchEvent(ev as unknown as Event);
+		};
+
+		dispatchClick(cbClick);
+		dispatchClick(cbLabelFor);
+		dispatchKey(cbSpace, " ");
+		dispatchKey(cbEnter, "Enter");
+		dispatchClick(cbDisabled);
+		dispatchClick(cbUnchecked);
+		// Clicking a [role="checkbox"] wrapper that contains a native checkbox must be skipped
+		// by the ARIA click/keydown path (preventing duplicate tracking alongside native change)
+		dispatchClick(cbNativeWrapper);
+		dispatchKey(cbNativeWrapper, " ");
+
+		// Allow deferred refreshFieldValue(0ms) timers to read post-toggle aria-checked state
+		await new Promise((r) => setTimeout(r, 25));
+
+		const submitBtn = env.doc.getElementById("submit_aria_btn") as HTMLElement;
+		dispatchClick(submitBtn);
+
+		const batchMsgs = sentMessages.filter(
+			(m): m is SaveDictionaryBatchMessage =>
+				(m as { type?: string })?.type === "SAVE_DICTIONARY_BATCH",
+		);
+		expect(batchMsgs).toHaveLength(1);
+		const savedItems = batchMsgs[0]?.items ?? [];
+		expect(savedItems.map((i) => [i.label, i.answerValue, i.fieldType])).toEqual([
+			["Willing to travel up to 25%", "Yes", "checkbox"],
+			["Open to hybrid schedule", "Yes", "checkbox"],
+			["Have active security clearance", "Yes", "checkbox"],
+			["Comfortable with on-call rotation", "Yes", "checkbox"],
+		]);
+	});
 });
 
 describe("background batch save, undo, and usageCount increment", () => {
