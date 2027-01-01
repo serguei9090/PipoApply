@@ -21,6 +21,7 @@ import {
 	type CanonicalFieldKey,
 	type DateSegment,
 	type FieldIdentity,
+	OPEN_ENDED_ELIGIBLE_FIELD_KINDS,
 	type PageMetadata,
 } from "./types";
 
@@ -106,7 +107,11 @@ export function validateCanonicalKeyForField(
 	if (!contract.allowedKinds.includes(field.kind)) {
 		return null;
 	}
-	if (field.isOpenEnded && !contract.allowOpenEnded) {
+	if (
+		field.isOpenEnded &&
+		OPEN_ENDED_ELIGIBLE_FIELD_KINDS.has(field.kind) &&
+		!contract.allowOpenEnded
+	) {
 		return null;
 	}
 	const identityText = [

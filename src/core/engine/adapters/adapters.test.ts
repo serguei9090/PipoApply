@@ -32,6 +32,7 @@ import {
 	CANONICAL_FIELD_CONTRACTS,
 	type CanonicalFieldKey,
 	type FieldIdentity,
+	OPEN_ENDED_ELIGIBLE_FIELD_KINDS,
 } from "./types";
 import { workableAdapter } from "./workable";
 import { resolveWorkdayAutomationId, workdayAdapter } from "./workday";
@@ -2305,5 +2306,147 @@ describe("Workday split date ancestor guard and date segment hints", () => {
 				spinYear,
 			),
 		).toBeNull();
+	});
+
+	test("scopes OPEN_ENDED_ELIGIBLE_FIELD_KINDS and validateCanonicalKeyForField open-ended rejection to free-text controls", () => {
+		expect(OPEN_ENDED_ELIGIBLE_FIELD_KINDS.has("textarea")).toBe(true);
+		expect(OPEN_ENDED_ELIGIBLE_FIELD_KINDS.has("text")).toBe(true);
+		for (const structuredKind of [
+			"select",
+			"combobox",
+			"checkbox",
+			"radio",
+			"file",
+			"number",
+			"date",
+			"email",
+			"tel",
+			"url",
+		] as const) {
+			expect(OPEN_ENDED_ELIGIBLE_FIELD_KINDS.has(structuredKind)).toBe(false);
+		}
+
+		// Defense-in-depth: synthetic FieldIdentity with isOpenEnded: true on structured controls
+		expect(
+			validateCanonicalKeyForField(
+				"referralSource",
+				makeField({
+					label: "Tell us how you heard about this role",
+					normalizedLabel: "tell us how you heard about this role",
+					kind: "select",
+					isOpenEnded: true,
+				}),
+			),
+		).toBe("referralSource");
+
+		expect(
+			validateCanonicalKeyForField(
+				"visaStatus",
+				makeField({
+					label: "Please describe your current visa status",
+					normalizedLabel: "please describe your current visa status",
+					kind: "combobox",
+					isOpenEnded: true,
+				}),
+			),
+		).toBe("visaStatus");
+
+		expect(
+			validateCanonicalKeyForField(
+				"willingToRelocate",
+				makeField({
+					label: "Additional Information — I am willing to relocate",
+					normalizedLabel: "additional information i am willing to relocate",
+					kind: "checkbox",
+					isOpenEnded: true,
+				}),
+			),
+		).toBe("willingToRelocate");
+
+		expect(
+			validateCanonicalKeyForField(
+				"salaryExpectation",
+				makeField({
+					label: "Tell us your desired salary",
+					normalizedLabel: "tell us your desired salary",
+					kind: "number",
+					isOpenEnded: true,
+				}),
+			),
+		).toBe("salaryExpectation");
+
+		// Combined resume/cover-letter file input resolves resumeFile even with isOpenEnded: true
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Upload Resume / Cover Letter",
+					normalizedLabel: "upload resume cover letter",
+					kind: "file",
+					isOpenEnded: true,
+				}),
+			),
+		).toBe("resumeFile");
+
+		// Pure cover-letter file input stays excluded from resumeFile
+		expect(
+			genericAdapter.resolveCanonicalKey(
+				makeField({
+					label: "Upload Cover Letter",
+					normalizedLabel: "upload cover letter",
+					kind: "file",
+					isOpenEnded: true,
+				}),
+			),
+		).toBeNull();
+
+		// Legal/consent checkbox inside "Additional Information" remains blocked
+		expect(
+			validateCanonicalKeyForField(
+				"willingToRelocate",
+				makeField({
+					label: "Additional Information — I agree to the privacy policy and data processing terms",
+					normalizedLabel:
+						"additional information i agree to the privacy policy and data processing terms",
+					kind: "checkbox",
+					isOpenEnded: true,
+				}),
+			),
+		).toBeNull();
+
+		// Free-text controls with isOpenEnded: true still reject non-open-ended canonical keys
+		expect(
+			validateCanonicalKeyForField(
+				"referralSource",
+				makeField({
+					label: "Tell us how you heard about this role",
+					normalizedLabel: "tell us how you heard about this role",
+					kind: "text",
+					isOpenEnded: true,
+				}),
+			),
+		).toBeNull();
+		expect(
+			validateCanonicalKeyForField(
+				"currentCompany",
+				makeField({
+					label: "Why do you want to join our organization?",
+					normalizedLabel: "why do you want to join our organization",
+					kind: "textarea",
+					isOpenEnded: true,
+				}),
+			),
+		).toBeNull();
+		// Open-ended-allowed keys on free-text controls remain valid
+		expect(
+			validateCanonicalKeyForField(
+				"experienceDescription",
+				makeField({
+					label: "Describe your experience",
+					normalizedLabel: "describe your experience",
+					kind: "textarea",
+					isOpenEnded: true,
+				}),
+			),
+		).toBe("experienceDescription");
 	});
 });

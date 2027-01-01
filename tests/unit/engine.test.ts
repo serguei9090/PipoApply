@@ -3780,6 +3780,206 @@ describe("canonical field classification contract in distillDom, dictionaryMatch
 		expect(exactMatch?.entry.id).toBe("d-essay-exact");
 	});
 
+	test("keeps structured controls out of isOpenEnded across distillDom, Tier 2 alias matching, and fillForm while protecting free-text inputs", async () => {
+		const url = "https://boards.greenhouse.io/acme/jobs/12345";
+		const win = new Window({ url });
+		win.document.write(`
+			<html><body>
+				<form id="application_form">
+					<label for="how_heard">Tell us: How did you hear about this role?</label>
+					<select id="how_heard" name="job_application[answers_attributes][0][text_value]">
+						<option value="">Select...</option>
+						<option value="LinkedIn">LinkedIn</option>
+						<option value="Referral">Referral</option>
+					</select>
+
+					<label for="pronouns_select">Please describe your preferred pronouns</label>
+					<select id="pronouns_select" name="job_application[pronouns]">
+						<option value="">Select...</option>
+						<option value="She/Her">She/Her</option>
+						<option value="He/Him">He/Him</option>
+						<option value="They/Them">They/Them</option>
+					</select>
+
+					<label for="visa_combo">Tell us your current visa status</label>
+					<div class="select__control">
+						<input
+							id="visa_combo"
+							role="combobox"
+							aria-label="Tell us your current visa status"
+							aria-expanded="false"
+							aria-controls="visa_listbox"
+							type="text"
+						/>
+						<div id="visa_listbox" role="listbox">
+							<div role="option" data-value="US Citizen">US Citizen</div>
+							<div role="option" data-value="H-1B">H-1B</div>
+						</div>
+					</div>
+
+					<fieldset>
+						<legend>Additional Information</legend>
+						<label>
+							<input id="relocate_cb" name="willing_to_relocate" type="checkbox" />
+							I am willing to relocate
+						</label>
+						<label>
+							<input id="consent_cb" name="privacy_consent" type="checkbox" />
+							I agree to the privacy policy and data processing terms
+						</label>
+					</fieldset>
+
+					<label for="resume_cover_file">Upload Resume / Cover Letter</label>
+					<input id="resume_cover_file" name="resume_upload" type="file" accept=".pdf,.doc,.docx" />
+
+					<label for="pure_cover_file">Upload Cover Letter</label>
+					<input id="pure_cover_file" name="cover_letter_upload" type="file" accept=".pdf,.doc,.docx" />
+
+					<label for="desired_salary">Tell us your desired salary</label>
+					<input id="desired_salary" name="desired_salary" type="number" />
+
+					<label for="why_text">Tell us why you want to join our organization</label>
+					<input id="why_text" name="organization_motivation" type="text" />
+				</form>
+			</body></html>
+		`);
+		const doc = win.document as unknown as Document;
+		for (const opt of doc.querySelectorAll("#visa_listbox [role='option']")) {
+			opt.addEventListener("click", () => {
+				const input = doc.getElementById("visa_combo") as HTMLInputElement | null;
+				if (input) input.value = opt.textContent?.trim() ?? "";
+				opt.setAttribute("aria-selected", "true");
+			});
+		}
+
+		const scan = distillDom(doc, url);
+		const byId = (id: string) => {
+			const found = scan.fields.find((f) => f.id === id);
+			if (!found) throw new Error(`Expected field #${id}`);
+			return found;
+		};
+
+		const howHeardField = byId("how_heard");
+		const pronounsField = byId("pronouns_select");
+		const visaField = byId("visa_combo");
+		const relocateField = byId("relocate_cb");
+		const consentField = byId("consent_cb");
+		const resumeCoverField = byId("resume_cover_file");
+		const pureCoverField = byId("pure_cover_file");
+		const salaryField = byId("desired_salary");
+		const whyTextField = byId("why_text");
+
+		// All structured controls must NOT be flagged isOpenEnded
+		expect(howHeardField.kind).toBe("select");
+		expect(howHeardField.isOpenEnded).toBe(false);
+		expect(pronounsField.kind).toBe("select");
+		expect(pronounsField.isOpenEnded).toBe(false);
+		expect(visaField.kind).toBe("combobox");
+		expect(visaField.isOpenEnded).toBe(false);
+		expect(relocateField.kind).toBe("checkbox");
+		expect(relocateField.label).toContain("Additional Information");
+		expect(relocateField.isOpenEnded).toBe(false);
+		expect(consentField.kind).toBe("checkbox");
+		expect(consentField.isOpenEnded).toBe(false);
+		expect(resumeCoverField.kind).toBe("file");
+		expect(resumeCoverField.isOpenEnded).toBe(false);
+		expect(resumeCoverField.fileCategory).toBe("resume");
+		expect(pureCoverField.kind).toBe("file");
+		expect(pureCoverField.isOpenEnded).toBe(false);
+		expect(pureCoverField.fileCategory).toBe("cover_letter");
+		expect(salaryField.kind).toBe("number");
+		expect(salaryField.isOpenEnded).toBe(false);
+
+		// Single-line text input with open-ended prompt MUST stay isOpenEnded=true
+		expect(whyTextField.kind).toBe("text");
+		expect(whyTextField.isOpenEnded).toBe(true);
+
+		// Tier 2 canonical alias matching works on structured controls with conversational labels
+		const aliasEntries: DictionaryEntry[] = [
+			{
+				id: "d-referral",
+				normalizedLabel: "how did you hear about us",
+				keywords: ["how", "hear", "about"],
+				answerValue: "Referral",
+				fieldType: "select",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+			{
+				id: "d-company-text",
+				normalizedLabel: "organization",
+				keywords: ["organization", "company"],
+				answerValue: "Acme Corp",
+				fieldType: "text",
+				createdAt: "2026-12-15T00:00:00Z",
+				usageCount: 1,
+			},
+		];
+		const adapter = domDistiller.detectAdapter(url, doc);
+		const referralAliasMatch = matchDictionaryEntries(howHeardField, aliasEntries, adapter);
+		expect(referralAliasMatch?.tier).toBe("alias");
+		expect(referralAliasMatch?.entry.id).toBe("d-referral");
+
+		// Open-ended single-line text input stays blocked from Tier 2 alias match
+		const unvalidatedCompanyAdapter = {
+			...adapter,
+			resolveCanonicalKey: () => "currentCompany" as const,
+		};
+		expect(
+			matchDictionaryEntries(whyTextField, aliasEntries, unvalidatedCompanyAdapter),
+		).toBeNull();
+
+		const profile = CandidateProfileSchema.parse({
+			...makeSampleProfile(),
+			personal: {
+				...makeSampleProfile().personal,
+				pronouns: "She/Her",
+			},
+			workAuthorization: {
+				authorizedInUS: true,
+				requiresSponsorship: false,
+				visaStatus: "US Citizen",
+				willingToRelocate: true,
+			},
+			applicationDefaults: {
+				referralSource: "LinkedIn",
+				salaryExpectation: "185000",
+			},
+		});
+
+		const result = await fillForm(doc, url, {
+			profile,
+			resumeFile: {
+				fileName: "jane-doe-resume.pdf",
+				mimeType: "application/pdf",
+				base64Chunks: [btoa("%PDF-1.4 fake")],
+			},
+			delayRangeMs: [0, 0],
+		});
+
+		expect((doc.getElementById("how_heard") as HTMLSelectElement).value).toBe("LinkedIn");
+		expect((doc.getElementById("pronouns_select") as HTMLSelectElement).value).toBe("She/Her");
+		const visaOutcome = result.outcomes.find((o) => o.selector === "#visa_combo");
+		expect(visaOutcome?.status).toBe("filled");
+		expect((doc.getElementById("relocate_cb") as HTMLInputElement).checked).toBe(true);
+		expect((doc.getElementById("consent_cb") as HTMLInputElement).checked).toBe(false);
+		expect((doc.getElementById("desired_salary") as HTMLInputElement).value).toBe("185000");
+
+		const resumeInput = doc.getElementById("resume_cover_file") as HTMLInputElement;
+		expect(resumeInput.files?.length).toBe(1);
+		expect(resumeInput.files?.[0]?.name).toBe("jane-doe-resume.pdf");
+
+		const pureCoverInput = doc.getElementById("pure_cover_file") as HTMLInputElement;
+		expect(pureCoverInput.files?.length ?? 0).toBe(0);
+
+		const consentOutcome = result.outcomes.find((o) => o.selector === "#consent_cb");
+		expect(consentOutcome?.status).toBe("unmatched");
+
+		const whyTextOutcome = result.outcomes.find((o) => o.selector === "#why_text");
+		expect(whyTextOutcome?.status).toBe("unmatched");
+		expect((doc.getElementById("why_text") as HTMLInputElement).value).toBe("");
+	});
+
 	test("skips country-unspecified work authorization autofill for non-US candidates across generic, workday, and rippling while preserving explicit US questions", async () => {
 		const nonUsProfile = CandidateProfileSchema.parse({
 			personal: {
