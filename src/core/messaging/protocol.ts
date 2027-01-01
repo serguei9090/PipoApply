@@ -381,6 +381,11 @@ export const SyncTabGateStateMessageSchema = z.object({
 	topFrameGate: GateStatePayloadSchema.optional(),
 });
 
+export const SyncElectedFrameMessageSchema = ScanResultMessageSchema.extend({
+	type: z.literal("SYNC_ELECTED_FRAME"),
+	tabId: z.number().int(),
+});
+
 export const GetTabCategoryOverridesMessageSchema = z.object({
 	type: z.literal("GET_TAB_CATEGORY_OVERRIDES"),
 	tabId: z.number().int(),
@@ -450,6 +455,7 @@ export const PipoMessageSchema = z.discriminatedUnion("type", [
 	AggregatorRescoreMessageSchema,
 	ShowStatusNoticeMessageSchema,
 	SyncTabGateStateMessageSchema,
+	SyncElectedFrameMessageSchema,
 	GetTabCategoryOverridesMessageSchema,
 	SetTabCategoryOverridesMessageSchema,
 	SyncTabCategoryOverridesMessageSchema,
@@ -485,6 +491,7 @@ export type ConfirmFieldReviewMessage = z.infer<typeof ConfirmFieldReviewMessage
 export type UndoLastFillMessage = z.infer<typeof UndoLastFillMessageSchema>;
 export type OpenDashboardMessage = z.infer<typeof OpenDashboardMessageSchema>;
 export type SyncTabGateStateMessage = z.infer<typeof SyncTabGateStateMessageSchema>;
+export type SyncElectedFrameMessage = z.infer<typeof SyncElectedFrameMessageSchema>;
 export type SyncTabCategoryOverridesMessage = z.infer<typeof SyncTabCategoryOverridesMessageSchema>;
 export type RouteChangedMessage = z.infer<typeof RouteChangedMessageSchema>;
 export type PipoMessage = z.infer<typeof PipoMessageSchema>;
