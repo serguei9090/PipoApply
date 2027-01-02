@@ -78,9 +78,8 @@ export interface CanonicalFieldContract {
 	readonly rejectNonApplicantModifier: boolean;
 }
 
-export const OPEN_ENDED_ELIGIBLE_FIELD_KINDS: ReadonlySet<FieldIdentity["kind"]> = new Set<
-	FieldIdentity["kind"]
->(["textarea", "text"]);
+export const OPEN_ENDED_ELIGIBLE_FIELD_KINDS: ReadonlySet<FieldIdentity["kind"]> =
+	/* @__PURE__ */ new Set<FieldIdentity["kind"]>(["textarea", "text"]);
 
 const TEXT_ONLY_KINDS: ReadonlyArray<FieldIdentity["kind"]> = ["text"];
 const EMAIL_KINDS: ReadonlyArray<FieldIdentity["kind"]> = ["email", "text"];
@@ -134,7 +133,7 @@ function contract(
 
 export const CANONICAL_FIELD_CONTRACTS: Readonly<
 	Record<CanonicalFieldKey, CanonicalFieldContract>
-> = {
+> = /* @__PURE__ */ (() => ({
 	firstName: contract(TEXT_ONLY_KINDS),
 	lastName: contract(TEXT_ONLY_KINDS),
 	preferredName: contract(TEXT_ONLY_KINDS),
@@ -187,7 +186,7 @@ export const CANONICAL_FIELD_CONTRACTS: Readonly<
 	disabilityStatus: contract(BOOLEAN_CHOICE_KINDS),
 	sexualOrientation: contract(DEMOGRAPHIC_TEXT_OR_CHOICE_KINDS),
 	resumeFile: contract(["file"]),
-};
+}))();
 
 export interface AtsAdapter {
 	readonly platform: AtsPlatform;

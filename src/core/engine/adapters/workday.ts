@@ -10,6 +10,7 @@ import {
 	formatTenantName,
 	getDefaultCanonicalAliases,
 	hasNonApplicantModifier,
+	isReactSelectEligibleElement,
 	matchesAtsPlatform,
 	slugifyCompany,
 	validateCanonicalKeyForField,
@@ -596,13 +597,13 @@ export const workdayAdapter: AtsAdapter = {
 	getCanonicalAliases: getDefaultCanonicalAliases,
 
 	isReactSelect(el: Element): boolean {
-		if (el.tagName.toLowerCase() === "select") {
+		if (!isReactSelectEligibleElement(el)) {
 			return false;
 		}
 		const automationId = el.getAttribute("data-automation-id") ?? "";
 		if (
 			/dropdown|selectwidget|multiselectinputcontainer/i.test(automationId) ||
-			el.getAttribute("aria-haspopup") === "listbox"
+			el.getAttribute("aria-haspopup")?.toLowerCase() === "listbox"
 		) {
 			return true;
 		}

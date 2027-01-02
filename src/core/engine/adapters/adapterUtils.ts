@@ -718,3 +718,28 @@ export function resolveGenericDateSegment(
 
 	return inferDateSegmentFromSelectOptions(element);
 }
+
+const REACT_SELECT_ELIGIBLE_INPUT_TYPES = new Set(["", "text", "search"]);
+
+/**
+ * Returns true when an element is eligible to be promoted to a custom combobox
+ * by an adapter's `isReactSelect` heuristic: text-like `<input>` elements
+ * (missing/empty `type`, `type="text"`, or `type="search"`) and non-input
+ * triggers, while excluding native `<select>`, `<textarea>`, `[role="radiogroup"]`,
+ * `[role="checkbox"]`, and non-text `<input>` types.
+ */
+export function isReactSelectEligibleElement(el: Element): boolean {
+	const tag = el.tagName.toLowerCase();
+	const role = el.getAttribute("role")?.toLowerCase();
+
+	if (tag === "select" || tag === "textarea" || role === "radiogroup" || role === "checkbox") {
+		return false;
+	}
+
+	if (tag === "input") {
+		const type = (el.getAttribute("type") ?? "").trim().toLowerCase();
+		return REACT_SELECT_ELIGIBLE_INPUT_TYPES.has(type);
+	}
+
+	return true;
+}

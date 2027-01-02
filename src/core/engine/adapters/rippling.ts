@@ -4,6 +4,7 @@ import {
 	type ExtractPlatformMetadataOptions,
 	extractPlatformMetadata,
 	getDefaultCanonicalAliases,
+	isReactSelectEligibleElement,
 	matchesAtsPlatform,
 	resolveMappedCanonicalKey,
 } from "./adapterUtils";
@@ -74,13 +75,15 @@ export const ripplingAdapter: AtsAdapter = {
 	getCanonicalAliases: getDefaultCanonicalAliases,
 
 	isReactSelect(el: Element): boolean {
-		if (el.tagName.toLowerCase() === "select") {
+		if (!isReactSelectEligibleElement(el)) {
 			return false;
 		}
 		return Boolean(
-			el.getAttribute("role") === "combobox" ||
+			el.getAttribute("role")?.toLowerCase() === "combobox" ||
+				el.getAttribute("aria-haspopup")?.toLowerCase() === "listbox" ||
+				el.classList.contains("select__input") ||
 				el.id.startsWith("react-select-") ||
-				el.closest('[data-testid*="select"], .select__control'),
+				el.closest(".select__control"),
 		);
 	},
 };

@@ -1726,6 +1726,87 @@ describe("shared ARIA 1.1 composite combobox descriptor and accessor", () => {
 
 		await win.close();
 	});
+
+	test("Greenhouse and Workday composite comboboxes emit exactly one required combobox field anchored on the outer container", async () => {
+		const ghWin = new Window({ url: GREENHOUSE_URL });
+		ghWin.document.write(`
+			<html><body>
+				<form id="application_form">
+					<label for="gh-country-input">Country *</label>
+					<div id="gh-country-control" class="select__control" role="combobox" aria-expanded="false">
+						<input id="gh-country-input" class="select__input" type="text" required />
+					</div>
+					<div id="gh-disabled-control" class="select__control" role="combobox" aria-disabled="true">
+						<input id="gh-disabled-input" class="select__input" type="text" required />
+					</div>
+				</form>
+			</body></html>
+		`);
+		const ghDoc = ghWin.document as unknown as Document;
+		const ghSummary = distillDom(ghDoc, GREENHOUSE_URL);
+		expect(ghSummary.atsPlatform).toBe("greenhouse");
+		expect(ghSummary.fieldCount).toBe(1);
+		expect(ghSummary.requiredCount).toBe(1);
+		expect(ghSummary.fields[0]?.kind).toBe("combobox");
+		expect(ghSummary.fields[0]?.required).toBe(true);
+		expect(ghDoc.querySelector(ghSummary.fields[0]?.selector ?? "")?.id).toBe("gh-country-control");
+		await ghWin.close();
+
+		const wdUrl = "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Engineer_JR-100/apply";
+		const wdWin = new Window({ url: wdUrl });
+		wdWin.document.write(`
+			<html><body>
+				<main data-automation-id="workdayApplication">
+					<form>
+						<label for="wd-skills-composite-input">Skills *</label>
+						<div id="wd-skills-composite" data-automation-id="multiselectInputContainer" role="combobox">
+							<input id="wd-skills-composite-input" type="text" required />
+						</div>
+						<div id="wd-skills-disabled" data-automation-id="multiselectInputContainer" role="combobox" aria-disabled="true">
+							<input id="wd-skills-disabled-input" type="text" required />
+						</div>
+					</form>
+				</main>
+			</body></html>
+		`);
+		const wdDoc = wdWin.document as unknown as Document;
+		const wdSummary = distillDom(wdDoc, wdUrl);
+		expect(wdSummary.atsPlatform).toBe("workday");
+		expect(wdSummary.fieldCount).toBe(1);
+		expect(wdSummary.requiredCount).toBe(1);
+		expect(wdSummary.fields[0]?.kind).toBe("combobox");
+		expect(wdSummary.fields[0]?.required).toBe(true);
+		expect(wdDoc.querySelector(wdSummary.fields[0]?.selector ?? "")?.id).toBe(
+			"wd-skills-composite",
+		);
+		await wdWin.close();
+	});
+
+	test("Workday multiselectInputContainer without role=combobox still emits one combobox field for its inner search input", async () => {
+		const wdUrl = "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/Engineer_JR-101/apply";
+		const wdWin = new Window({ url: wdUrl });
+		wdWin.document.write(`
+			<html><body>
+				<main data-automation-id="workdayApplication">
+					<form>
+						<label for="wd-skills-search">Type to Add Skills</label>
+						<div data-automation-id="multiselectInputContainer">
+							<ul data-automation-id="selectedItemList"></ul>
+							<input id="wd-skills-search" data-automation-id="searchBox" type="text" aria-controls="wd-skills-lb" />
+						</div>
+					</form>
+				</main>
+			</body></html>
+		`);
+		const wdDoc = wdWin.document as unknown as Document;
+		const wdSummary = distillDom(wdDoc, wdUrl);
+		expect(wdSummary.atsPlatform).toBe("workday");
+		expect(wdSummary.fieldCount).toBe(1);
+		expect(wdSummary.fields[0]?.kind).toBe("combobox");
+		expect(wdSummary.fields[0]?.id).toBe("wd-skills-search");
+		expect(wdDoc.querySelector(wdSummary.fields[0]?.selector ?? "")?.id).toBe("wd-skills-search");
+		await wdWin.close();
+	});
 });
 
 describe("combobox preferFirstMatch canonical location gating", () => {
